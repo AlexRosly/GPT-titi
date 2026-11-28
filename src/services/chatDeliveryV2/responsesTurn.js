@@ -87,7 +87,7 @@ async function run({ turn, token, model, messages, fileTools, computeFiles, exac
       if (turn.computeState) await accounting.received(turn, token, response.usage);
       await checkpoint(false, step + 1);
       if (!response.calls.length) {
-        if (turn.outputFile && !fileOutput.artifact && !fileOutput.artifactError) fileOutput = { artifactError: 'INVALID_FILE_OUTPUT' };
+        if (turn.outputFile && !turn.xlsxEditPlan && !fileOutput.artifact && !fileOutput.artifactError) fileOutput = { artifactError: 'INVALID_FILE_OUTPUT' };
         return { assistantText: exactText ?? (assistantText || response.text), usage, ...fileOutput,
           ...(turn.computeState ? { computation: { status: turn.computeState.lastActionFailed ? 'partial' : 'completed', kind: turn.computeState.kind, reason: turn.computeState.lastActionError, files: turn.computeState.files,
             runs: turn.computeState.runs, executionMs: turn.computeState.executionMs } } : {}) };
@@ -139,7 +139,7 @@ async function run({ turn, token, model, messages, fileTools, computeFiles, exac
             }
             const executed = await require('../computation/execute').run({ turn, token, model, call, available: computeFiles,
               transcript, initialUsage: turn.computeState.initialUsage, save: saveCompute, signal,
-              completionAllowed: calls.length === 1 && !turn.outputFile && !createdFile && exactText === null });
+              completionAllowed: calls.length === 1 && (!turn.outputFile || Boolean(turn.xlsxEditPlan)) && !createdFile && exactText === null });
             if (executed.deferred) return executed;
             signal.throwIfAborted();
             if (turn.docxQualityPlan && !executed.result.ok && executed.result.text.startsWith('DOCX_QUALITY_')) {

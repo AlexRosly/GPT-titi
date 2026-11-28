@@ -17,6 +17,8 @@ const { messageDto } = require("./snapshot");
 const runtime = require('./runtime');
 const earlyCancellation = require('./earlyCancellation');
 const failedHold = require('./failedHold');
+const xlsxSourceCopy = require('../xlsx/sourceCopy');
+const hasDocumentEditPlan = turn => Boolean(turn.pdfCellPlan || turn.docxQualityPlan || turn.xlsxEditPlan);
 
 // Handoff transfers ownership to the document queue. A stale recovery scan or
 // caller must not fail, complete, charge or reclaim that turn until publication.
@@ -245,7 +247,7 @@ const commitCompletion = async (turn, leaseToken, assistantText, usage) => {
   if (!savedTurn) throw Object.assign(new Error(), { staleLease: true });
   let preparedFile, renderError;
   if (
-    (!savedTurn.webReading || savedTurn.webReading.finished) && !savedTurn.pdfCellPlan && !savedTurn.docxQualityPlan && (savedTurn.outputFile ||
+    (!savedTurn.webReading || savedTurn.webReading.finished) && !hasDocumentEditPlan(savedTurn) && (savedTurn.outputFile ||
     savedTurn.providerResult?.artifact ||
     savedTurn.providerResult?.artifactError)
   ) {
@@ -282,7 +284,7 @@ const commitCompletion = async (turn, leaseToken, assistantText, usage) => {
       }).session(session);
       if (!current) throw Object.assign(new Error(), { staleLease: true });
 
-      const quality = require('../pdfCell').publication(current) || require('../docx/signatureQuality').publication(current);
+      const quality = require('../pdfCell').publication(current) || require('../docx/signatureQuality').publication(current) || xlsxSourceCopy.publication(current);
       let computationResult = quality?.computation || current.providerResult?.computation;
       if (quality) assistantText = quality.assistantText;
       let attachments = [],
@@ -326,9 +328,20 @@ const commitCompletion = async (turn, leaseToken, assistantText, usage) => {
 
       if (computationResult) {
         for (const ref of computationResult.files || []) {
-          const file = await require('../files/store').owned(turn.user, ref.fileId, {session, includeDeleted:true});
+          let file;
+          try {
+            file = await require('../files/store').owned(turn.user, ref.fileId, {session, includeDeleted:true});
+          } catch (error) {
+            if (!current.xlsxEditPlan || error.fileError !== 'FILE_NOT_FOUND') throw error;
+          }
+          const ready = file?.status === 'ready' && (!file.expiresAt || file.expiresAt > new Date());
+          if (current.xlsxEditPlan && (!ready || !xlsxSourceCopy.matchesFile(current, file))) {
+            const unavailable = xlsxSourceCopy.unverified(current);
+            computationResult = unavailable.computation;
+            assistantText = unavailable.assistantText;
+            break;
+          }
           if (!file.resultKey?.startsWith(`${turn.turnId}:${turn.attempt}:compute:`)) throw new Error('Invalid computation result reference');
-          const ready = file.status === 'ready' && (!file.expiresAt || file.expiresAt > new Date());
           if (current.pdfCellPlan && (!ready || !require('../pdfCell').matchesFile(current, file))) {
             computationResult = {...quality.computation, status:'partial', reason:'PDF_CELL_UNVERIFIED', files:[]};
             assistantText = 'The verified PDF copy is unavailable.';
@@ -520,11 +533,11 @@ const processTurn = async (claimed) => {
       });
       return;
     }
-    const automaticFiles = !turn.outputFile && artifacts.autoEnabled(fileModel);
+    const automaticFiles = !turn.xlsxEditPlan && !turn.outputFile && artifacts.autoEnabled(fileModel);
     if (automaticFiles)
       messages[0].content += " " + artifacts.fileSystemInstructions;
     const webAnswerInstructions = messages[0].content;
-    const fileTools = turn.outputFile
+    const fileTools = turn.outputFile && !turn.xlsxEditPlan
       ? artifacts.toolOptions(turn.outputFile)
       : automaticFiles
         ? artifacts.autoToolOptions(fileModel)
@@ -532,9 +545,21 @@ const processTurn = async (claimed) => {
     const computation = require('../computation/policy');
     const computeAvailability = computation.availability(fileModel, turn);
     const computeEnabled = computeAvailability === 'AVAILABLE';
-    const computeFiles = computeEnabled ? await require('../computation/files').candidates(turn, fileModel) : [];
+    const computeFiles = computeEnabled ? await require('../computation/files').candidates(turn, fileModel, history) : [];
     const computeCollector = computeEnabled ? computation.collector() : null;
-    if (computeEnabled) {
+    if (turn.xlsxEditPlan) {
+      const xlsx = require('../xlsx/policy');
+      if (!computeEnabled || !xlsx.enabled(fileModel) || !computeFiles.length) {
+        await failTurn(turn, leaseToken, errorFor(computeEnabled && xlsx.enabled(fileModel) ? 'XLSX_SOURCE_REQUIRED' : 'XLSX_EDIT_DISABLED'), {knownNoCharge:true});
+        return;
+      }
+      fileTools.tools = xlsx.tools;
+      fileTools.tool_choice = {type:'function', function:{name:'inspect_xlsx'}};
+      fileTools.parallel_tool_calls = false;
+      messages[0].content += ' Inspect and edit the original workbook using the following source. ' + xlsx.instructions +
+        '\nCOMPUTATION_FILES: ' + JSON.stringify(computeFiles);
+      if (turn.outputFile) messages[0].content += '\nRequested output filename: ' + JSON.stringify(turn.outputFile.filename);
+    } else if (computeEnabled) {
       fileTools.tools = [...(fileTools.tools || []), ...computation.toolsFor(fileModel)];
       fileTools.tool_choice = 'auto'; fileTools.parallel_tool_calls = false;
       messages[0].content += ' ' + computation.instructions(fileModel) + ' Office exports follow: ' + require('../files/office').instructions;
@@ -547,7 +572,8 @@ const processTurn = async (claimed) => {
       if (require('../docx/policy').enabled(fileModel)) messages[0].content += ' ' + require('../docx/policy').instructions;
     }
     const exact = require("../files/exactTranscription");
-    const exactFiles = turn.pdfCellPlan || turn.docxQualityPlan || turn.outputFile || turn.webPlan?.mode === "browser" ? [] : await exact.candidates(turn.user, history, fileModel);
+    const verifiedDocument = hasDocumentEditPlan(turn);
+    const exactFiles = verifiedDocument || turn.outputFile || turn.webPlan?.mode === "browser" ? [] : await exact.candidates(turn.user, history, fileModel);
     const exactCollector = exactFiles.length ? exact.collector() : null;
     if (exactCollector) {
       const option = exact.options(exactFiles);
@@ -572,9 +598,9 @@ const processTurn = async (claimed) => {
     const sourceTool = require('../web/sourceTool');
     const webPolicy = require('../web/policy');
     let selectSources, sourceCollector;
-    if (!turn.webPlan && webPolicy.urlsIn(turn.message).length) {
+    if (!turn.xlsxEditPlan && !turn.webPlan && webPolicy.urlsIn(turn.message).length) {
       const allowed = webPolicy.enabled(fileModel) ? sourceTool.candidates(turn.message) : new Set();
-      if (allowed.size && !turn.pdfCellPlan && !turn.docxQualityPlan) {
+      if (allowed.size && !verifiedDocument) {
         const finalFileTools = turn.outputFile ? artifacts.toolOptions(turn.outputFile)
           : automaticFiles ? artifacts.autoToolOptions(fileModel) : {};
         messages[0].content += ' ' + sourceTool.instructions;
@@ -666,7 +692,7 @@ const processTurn = async (claimed) => {
         messages, fileTools, computeFiles, exactFiles, client, signal: controller.signal, providerProgress,
         save: saveResponse, onResponseId, selectSources, maxOutputTokens: webBudget?.outputTokens,
         onText: async delta => {
-          if (turn.pdfCellPlan || turn.docxQualityPlan) return;
+          if (verifiedDocument) return;
           pendingText += delta;
           if (pendingText.length >= 256 || Date.now() - lastFlush >= BATCH_MS) await flush();
         } });
@@ -709,7 +735,7 @@ const processTurn = async (claimed) => {
     ), providerProgress);
 
     const fileCollector =
-      turn.outputFile || automaticFiles
+      !turn.xlsxEditPlan && (turn.outputFile || automaticFiles)
         ? artifacts.collector({ optional: automaticFiles, model: fileModel })
         : null;
     let usage;
@@ -740,7 +766,7 @@ const processTurn = async (claimed) => {
       if (!delta) continue;
       pending += delta;
       emittedSince += delta.length;
-      if (!turn.pdfCellPlan && !turn.docxQualityPlan && !exactCollector && (Date.now() - lastFlush >= BATCH_MS || emittedSince >= 256)) {
+      if (!verifiedDocument && !exactCollector && (Date.now() - lastFlush >= BATCH_MS || emittedSince >= 256)) {
         const chunkText = pending;
         assistantText += chunkText;
         pending = "";
@@ -767,7 +793,7 @@ const processTurn = async (claimed) => {
 
     controller.signal.throwIfAborted();
 
-    if (pending && !turn.pdfCellPlan && !turn.docxQualityPlan && !exactCollector) {
+    if (pending && !verifiedDocument && !exactCollector) {
       const chunkText = pending;
       assistantText += chunkText;
       pending = "";
@@ -819,6 +845,7 @@ const processTurn = async (claimed) => {
       emit(turn.user, 'chat:end', {protocolVersion:2,event:'chat:end',type:'completed',turnId:turn.turnId,clientMessageId:turn.clientMessageId,conversationId:turn.conversation.toString(),attempt:turn.attempt,payload:{assistantMessage:messageDto(completion.assistant),billing:completion.billing}});
       return;
     }
+    if (turn.xlsxEditPlan && !usage) throw computation.fail('COMPUTE_USAGE_UNKNOWN');
     const streamedTextTokens = estimateTokens(assistantText + pending);
     const exactSelection = exactCollector?.finish();
     const fileOutput = exactSelection ? {} : (fileCollector ? fileCollector.finish() : {});

@@ -280,15 +280,25 @@ for (const apiMode of ['chat_completions','responses']) {
     const manifest = require('../xlsx/fixtures').creationManifest();
     const steps = [{name:'create_file',args:{filename:'new.xlsx',content:JSON.stringify(manifest),summary:'Книга готова'}}];
     if (apiMode === 'responses') steps.push({text:'Книга готова'});
-    let callId = 0;
+    let callId = 0, expectedSource = null;
     function next(request) {
       const step = steps.shift();
       assert.ok(step,'Unexpected provider request');
+      const names = (request.tools || []).map(tool => (tool.function || tool).name);
+      if (expectedSource) {
+        assert.deepEqual(names.slice().sort(), ['edit_xlsx','inspect_xlsx']);
+        if (step.firstInspection) assert.equal(request.tool_choice?.function?.name || request.tool_choice?.name, 'inspect_xlsx');
+        if (step.firstInspection) {
+          const prompt = request.instructions || JSON.stringify(request.messages);
+          assert.ok(prompt.includes(expectedSource));
+        }
+      }
       if (step.afterScopeError) assert.match(JSON.stringify(request.messages || request.input), /XLSX_SINGLE_ROW_REQUIRED/);
       if (!step.name) return step;
       const tool = request.tools?.map(tool => tool.function || tool).find(tool => tool.name === step.name);
-      assert.ok(tool,step.name+' must be offered in this turn');
-      if (step.name === 'create_file') assert.match(tool.description, /"type":"formula"/);
+      if (step.attemptRegeneration) assert.ok(!tool, 'generic generation must be unavailable');
+      else assert.ok(tool,step.name+' must be offered in this turn');
+      if (step.name === 'create_file' && !step.attemptRegeneration) assert.match(tool.description, /"type":"formula"/);
       return {id:'call-'+(++callId),type:'function',function:{name:step.name,arguments:JSON.stringify(step.args)}};
     }
     if (apiMode === 'responses') {
@@ -308,8 +318,8 @@ for (const apiMode of ['chat_completions','responses']) {
         })();
       });
     }
-    async function send(message) {
-      const admitted = await accept({userId:user.id,payload:{clientMessageId:crypto.randomUUID(),conversationId:conversation.id,modelId,message,files:[]}});
+    async function send(message, outputFile) {
+      const admitted = await accept({userId:user.id,payload:{clientMessageId:crypto.randomUUID(),conversationId:conversation.id,modelId,message,files:[],outputFile}});
       await worker.processTurn(await worker.claimTurn(admitted.turn.turnId));
       return admitted.turn.turnId;
     }
@@ -327,7 +337,8 @@ for (const apiMode of ['chat_completions','responses']) {
     const source = engine.load(first.buffer);
     const args = {fileId:first.file.id,sheet:'Дані',range:'B2',where:null,offset:0};
     const {selection} = engine.inspect(source,args);
-    steps.push({name:'inspect_xlsx',args}, {name:'edit_xlsx',args:{fileId:first.file.id,
+    expectedSource = first.file.id;
+    steps.push({name:'inspect_xlsx',args,firstInspection:true}, {name:'edit_xlsx',args:{fileId:first.file.id,
       sourceChecksum:source.checksum,filename:'updated.xlsx',selectionId:selection.id,expectedRows:1,
       operations:[{type:'set_value',column:'B',value:3,expected:null}]}});
     const second = await send('У щойно створеній книзі зміни першу кількість з 2 на 3 і поверни копію.');
@@ -350,9 +361,11 @@ for (const apiMode of ['chat_completions','responses']) {
       return {name:'edit_xlsx',args:{fileId:copy.file.id,sourceChecksum:latest.checksum,filename:'item-updated.xlsx',
         selectionId:selection.id,expectedRows:selection.matchingRows,operations:[{type:'set_value',column:'B',value:2,expected:null}]}};
     }
-    steps.push({name:'inspect_xlsx',args:overview}, writeFor(overview),
+    expectedSource = copy.file.id;
+    steps.push({name:'inspect_xlsx',args:overview,firstInspection:true}, writeFor(overview),
       {name:'inspect_xlsx',args:item,afterScopeError:true}, writeFor(item));
-    const followup = await send('У попередній книзі зміни кількість папок із 3 на 2 та поверни копію.');
+    const followup = await send('У попередній книзі зміни кількість папок із 3 на 2 та поверни копію.',
+      {filename:'named-copy.xlsx'});
     assert.equal(await Job.countDocuments({turn:(await models.ChatTurn.findOne({turnId:followup}))._id}),1);
     await queue.runOnce();
     await worker.recoverExpired();
@@ -360,11 +373,73 @@ for (const apiMode of ['chat_completions','responses']) {
     const wb = new (require('exceljs').Workbook)();
     await wb.xlsx.load(final.buffer);
     const data = wb.getWorksheet('Дані');
+    assert.equal(final.file.originalName,'named-copy.xlsx');
+    assert.equal(final.file.documentEdit.sourceFileId,copy.file.id);
+    assert.equal(final.file.documentEdit.sourceChecksum,copy.file.checksum);
+    assert.equal(final.file.documentEdit.changed,1);
+    assert.deepEqual(data.getColumn('A').values.slice(1), ['Позиція','Папка','Зошит']);
     assert.deepEqual(data.getColumn('B').values.slice(1), ['Кількість',2,3]);
     assert.deepEqual(data.getCell('D2').value,{formula:'ROUND(B2*C2,2)',result:20.5});
     assert.deepEqual(data.getCell('D3').value,{formula:'ROUND(B3*C3,2)',result:13.5});
     assert.deepEqual(wb.getWorksheet('Підсумок').getCell('B2').value,{formula:"SUM('Дані'!D2:D3)",result:34});
     assert.deepEqual((await store.read(user.id,copy.file.id)).buffer,copy.buffer);
+    expectedSource = final.file.id;
+    steps.push({name:'create_file',attemptRegeneration:true,args:{filename:'forged.xlsx',content:JSON.stringify(manifest),summary:'Edited copy'}});
+    if (apiMode === 'responses') steps.push({text:'Claimed success without editing the source'});
+    const blockedId = await send('У попередній книзі зміни кількість зошитів на 5 та поверни оновлену копію.');
+    const blocked = await models.ChatTurn.findOne({turnId:blockedId});
+    assert.equal(blocked.xlsxEditPlan.sourceFileId, final.file.id);
+    assert.equal(blocked.reservationState,'settled');
+    const refused = await models.ChatMessage.findById(blocked.assistantMessage);
+    assert.equal(refused.attachments.length,0);
+    assert.equal(refused.computation.status,'partial');
+    assert.equal(refused.computation.reason,'XLSX_COPY_UNVERIFIED');
+    assert.equal(await File.countDocuments({user:user.id,originalName:'forged.xlsx'}),0);
+    assert.equal(await models.ChatBillingLedger.countDocuments({turnId:blockedId}),1);
+    expectedSource = null;
+    steps.push({name:'create_file',args:{filename:'separate.xlsx',content:JSON.stringify(manifest),summary:'Нова книга'}});
+    if (apiMode === 'responses') steps.push({text:'Нова книга'});
+    assert.equal((await attachment(await send('Створи нову книгу Excel.'))).file.originalName,'separate.xlsx');
     assert.equal(steps.length,0);
   });
 }
+
+test('recovery refuses an Excel result from another source and settles the turn once', opts, async () => {
+  const modelId = 'source-copy-'+crypto.randomUUID();
+  const user = await models.User.create({email:modelId+'@example.test',name:'Copy recovery QA',status:'active',appTokens:100000});
+  await models.ChatModels.create({modelId,enabled:true,inputPerM:0.1,outputPerM:0.2});
+  const conversation = await models.ChatConversation.create({user:user.id,modelId});
+  const manifest = require('../xlsx/fixtures').creationManifest();
+  const original = await require('../../src/services/files/artifacts').renderOutput({filename:'original.xlsx'},JSON.stringify(manifest));
+  const source = await store.create({user:user.id,...original,source:'generated'});
+  const other = await store.create({user:user.id,...original,name:'other.xlsx',source:'generated'});
+  const message = 'У попередній книзі зміни кількість і поверни копію.';
+  const payload = {clientMessageId:crypto.randomUUID(),conversationId:conversation.id,modelId,message,
+    files:[source,other].map(f => ({fileId:f.id,storage:'private'}))};
+  await assert.rejects(accept({userId:user.id,payload}), e => e.protocolError?.code === 'XLSX_SOURCE_AMBIGUOUS');
+  assert.equal(await models.ChatTurn.countDocuments({conversation:conversation.id}),0);
+  payload.files.pop();
+  const {turn} = await accept({userId:user.id,payload});
+  assert.equal(turn.xlsxEditPlan.sourceFileId,source.id);
+  await worker.claimTurn(turn.turnId);
+  const report = {structuralChecksPassed:true,otherPartsByteIdentical:true,sourceChecksum:source.checksum,
+    resultChecksum:source.checksum,processedRows:3,changed:1};
+  const wrong = await store.create({user:user.id,...original,name:'copy.xlsx',source:'generated',retention:'temporary',
+    resultKey:turn.turnId+':1:compute:document-job',documentEdit:{...report,sourceFileId:other.id}});
+  const files = [{fileId:wrong.id,name:wrong.originalName,size:wrong.size}];
+  const usage = {promptTokens:100,completionTokens:20,totalTokens:120};
+  await models.ChatTurn.updateOne({_id:turn._id},{$set:{leaseUntil:new Date(0),
+    computeState:{files,usage,pending:false,documentJob:{active:false,state:'completed',report}},
+    providerResult:{assistantText:'Edited copy',usage,computation:{status:'completed',kind:'document',files},
+      artifact:{filename:'regenerated.xlsx',content:JSON.stringify(manifest)}}}});
+  await worker.recoverExpired();
+  await worker.recoverExpired();
+  const completed = await models.ChatTurn.findById(turn._id);
+  assert.equal(completed.reservationState,'settled');
+  const reply = await models.ChatMessage.findById(completed.assistantMessage);
+  assert.equal(reply.attachments.length,0);
+  assert.equal(reply.computation.reason,'XLSX_COPY_UNVERIFIED');
+  assert.equal(await File.countDocuments({user:user.id,originalName:'regenerated.xlsx'}),0);
+  assert.equal((await store.owned(user.id,wrong.id)).retention,'temporary');
+  assert.equal(await models.ChatBillingLedger.countDocuments({turnId:turn.turnId}),1);
+});

@@ -42,7 +42,7 @@ function availability(model, turn = {}) {
   if (process.env.PRIVATE_FILES_ENABLED !== 'true') return 'PRIVATE_FILES_DISABLED';
   if (!model) return 'MODEL_NOT_FOUND';
   if (model.computationEnabled === false) return 'MODEL_OPT_OUT';
-  if (turn.outputFile) return 'EXPLICIT_FILE_MODE';
+  if (turn.outputFile && !turn.xlsxEditPlan) return 'EXPLICIT_FILE_MODE';
   if (turn.webPlan) return 'WEB_MODE';
   return 'AVAILABLE';
 }

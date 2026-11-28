@@ -1,0 +1,105 @@
+// Bind explicit edits of a previous or attached workbook to an immutable source at admission.
+const store = require('../files/store');
+const normalize = text => text.normalize('NFC').toLowerCase();
+const isWorkbook = file => file?.storage === 'private' && file.fileId && /\.xlsx$/i.test(file.originalName);
+const word = pattern => new RegExp(`(?<![\\p{L}\\p{N}_])(?:${pattern})(?![\\p{L}\\p{N}_])`, 'u');
+const edit = word('зміни|змініть|заміни|замініть|виправ|виправте|онови|оновіть|відредагуй|измени|измените|замени|замените|исправь|обнови|change|edit|update|replace|correct|set|zmień|popraw|zaktualizuj');
+const guidance = /(?:поясни,? як |як (?:мені )?(?:змінити|замінити|виправити)|які зміни|про зміни|опиши зміни|покажи зміни|объясни|как (?:мне )?(?:изменить|заменить)|what (?:would|will) change|(?:describe|explain|summari[sz]e) (?:the |every |each )?change|how (?:do|can|would|to) (?:i |you )?(?:change|edit|update)|explain how|jak (?:mogę )?zmienić)/u;
+const create = word('створи|створіть|создай|создайте|create|make|utwórz');
+const workbook = word('книз[іе]|книг[аиуеою]+|таблиц[яіюеыау]+|workbook|spreadsheet|skoroszyt\\p{L}*|excel|xlsx');
+const copy = word('копію|копию|copy|kopię');
+const otherFormat = word('pdf|docx|pptx|csv|zip|png|word|powerpoint');
+const original = word('початковій|початкову|оригінальній|першій|исходной|первой|original|initial|first-ever');
+const outputClause = /(?<![\p{L}\p{N}_])(?:поверни|поверніть|збережи|верни|сохрани|return|save|назви|назови|назвою|названием|named|name the copy|zapisz)\s/iu;
+
+function chooseSource(message, attached, prior) {
+  if (typeof message !== 'string') return null;
+  const text = normalize(message);
+  if (!edit.test(text) || guidance.test(text) || otherFormat.test(text)) return null;
+  const action = text.match(edit);
+  const creating = text.match(create);
+  if (creating && creating.index < action.index) {
+    const initial = text.slice(creating.index, action.index);
+    if (workbook.test(initial) && !copy.test(initial)) return null;
+  }
+  const groups = [attached, ...prior.slice().reverse().map(m => m.attachments || [])];
+  const latestAttachments = groups.find(group => group.length) || [];
+  // An output basename after “save as” or “поверни” does not identify the input.
+  const rest = text.slice(action.index + action[0].length);
+  const sourceText = text.slice(0, action.index + action[0].length) + rest.split(outputClause, 1)[0];
+  const mentionsFilename = /\.xlsx(?![\p{L}\p{N}_])/u.test(sourceText);
+  if (!mentionsFilename && !workbook.test(text) && !(latestAttachments.length && latestAttachments.every(isWorkbook) && (attached.length || copy.test(text)))) return null;
+  // A new attachment takes precedence. An explicit older basename can select an earlier turn.
+  const named = group => group.filter(f => {
+    const name = normalize(f.originalName);
+    let pos = sourceText.indexOf(name);
+    while (pos >= 0) {
+      const tail = sourceText.slice(pos + name.length);
+      if ((!pos || !/[\p{L}\p{N}_.-]/u.test(sourceText[pos - 1])) && !/^(?:[\p{L}\p{N}_-]|\.[\p{L}\p{N}])/u.test(tail)) return true;
+      pos = sourceText.indexOf(name, pos + name.length);
+    }
+    return false;
+  });
+  let candidates;
+  if (mentionsFilename) {
+    candidates = named(attached.filter(isWorkbook));
+    if (!candidates.length) candidates = named(groups.flat().filter(isWorkbook));
+  } else if (!attached.some(isWorkbook) && original.test(sourceText)) {
+    candidates = groups.flat().filter(isWorkbook);
+  } else {
+    const group = groups.find(items => items.some(isWorkbook));
+    candidates = group?.filter(isWorkbook) || [];
+  }
+  const ids = [...new Set(candidates.map(f => String(f.fileId)))];
+  if (ids.length === 1) return {sourceFileId:ids[0]};
+  return {error:ids.length ? 'XLSX_SOURCE_AMBIGUOUS' : 'XLSX_SOURCE_REQUIRED'};
+}
+
+async function atAdmission({message, attached, prior, model, user, session, outputFile, webPlan}) {
+  if (webPlan || outputFile && !/\.xlsx$/i.test(outputFile.filename)) return null;
+  const source = chooseSource(message, attached, prior);
+  if (!source) return null;
+  let error = source.error;
+  if (!error && !require('./policy').enabled(model)) error = 'XLSX_EDIT_DISABLED';
+  if (!error) {
+    try {
+      const file = await store.owned(user, source.sourceFileId, {session});
+      return {...source, sourceChecksum:file.checksum};
+    } catch (e) {
+      if (e.fileError !== 'FILE_NOT_FOUND') throw e;
+      error = 'XLSX_SOURCE_REQUIRED';
+    }
+  }
+  throw Object.assign(new Error(error), {protocolError:require('../chatDeliveryV2/protocol').errorFor(error)});
+}
+
+function unverified(turn, reason = 'XLSX_COPY_UNVERIFIED') {
+  const state = turn.computeState || {};
+  const text = reason === 'USER_CANCELLED' ? 'Редагування книги зупинено.' :
+    `Редактор не підтвердив збереження копії (${reason}). Уточніть потрібну клітинку або назву рядка та стовпця.`;
+  return {assistantText:text, computation:{kind:'document', status:'partial', reason, files:[], runs:state.runs, executionMs:state.executionMs}};
+}
+
+function publication(turn) {
+  if (!turn.xlsxEditPlan) return null;
+  const state = turn.computeState || {}, job = state.documentJob, report = job?.report;
+  const result = turn.providerResult?.computation;
+  if (job?.active !== false || job.state !== 'completed' || !report?.structuralChecksPassed || !report.otherPartsByteIdentical ||
+      !report.resultChecksum || report.sourceChecksum !== turn.xlsxEditPlan.sourceChecksum || state.pending !== false ||
+      state.lastActionFailed || turn.responseState?.pending || turn.cancelRequestedAt || result?.status !== 'completed' ||
+      state.files?.length !== 1 || result.files?.length !== 1 || state.files[0].fileId !== result.files[0].fileId) {
+    return unverified(turn, result?.reason || state.lastActionError);
+  }
+  return {assistantText:require('../documentJobs/adapters').get('xlsx-v1').summary(report), computation:{...result, files:state.files}};
+}
+
+function matchesFile(turn, file) {
+  const edit = file?.documentEdit, report = turn.computeState.documentJob.report;
+  return Boolean(file && file.resultKey === `${turn.turnId}:${turn.attempt}:compute:document-job` &&
+    file.mimetype === require('../files/office').mimes.xlsx && (!turn.outputFile || file.originalName === turn.outputFile.filename) &&
+    edit?.sourceFileId === turn.xlsxEditPlan.sourceFileId && edit.sourceChecksum === turn.xlsxEditPlan.sourceChecksum &&
+    edit.structuralChecksPassed === true && edit.otherPartsByteIdentical === true &&
+    edit.resultChecksum === report.resultChecksum && file.checksum === report.resultChecksum);
+}
+
+module.exports = {chooseSource, atAdmission, unverified, publication, matchesFile};

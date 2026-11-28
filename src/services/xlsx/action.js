@@ -2,9 +2,12 @@ const policy=require('./policy'),store=require('../files/store'),{fail}=require(
 async function run({turn,token,model,call,available,signal,completionAllowed}){
  if(!policy.enabled(model))throw fail('XLSX_EDIT_DISABLED');
  const args=policy.parse(call.function.name,call.function.arguments),prior=turn.computeState.files||[];
+ if(turn.xlsxEditPlan && args.fileId!==turn.xlsxEditPlan.sourceFileId)throw fail('XLSX_SOURCE_MISMATCH');
  if(!available.some(f=>f.fileId===args.fileId)&&!prior.some(f=>f.fileId===args.fileId))throw fail('COMPUTE_FILE_FORBIDDEN');
  const file=await store.owned(turn.user,args.fileId);if(!/\.xlsx$/i.test(file.originalName)||file.size>policy.limits.inputBytes)throw fail('XLSX_FILE_LIMIT');
+ if(turn.xlsxEditPlan && file.checksum!==turn.xlsxEditPlan.sourceChecksum)throw fail('XLSX_SOURCE_CHANGED');
  if(call.function.name==='edit_xlsx'){
+  if(turn.xlsxEditPlan && turn.outputFile)args.filename=turn.outputFile.filename;
   if(!completionAllowed)throw fail('XLSX_TERMINAL_ACTION_REQUIRED');
   const selection=turn.computeState.xlsxSelections?.[args.selectionId];
   if(!selection||selection.fileId!==args.fileId||selection.sourceChecksum!==args.sourceChecksum||file.checksum!==args.sourceChecksum)throw fail('XLSX_INSPECTION_REQUIRED');

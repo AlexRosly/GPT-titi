@@ -103,6 +103,9 @@ const acceptTurn = async ({ userId, payload }) => {
         ? await require("../files/messages").resolve(userId, files, session, model) : files;
       const textContext = require("../files/textContext");
       const prior = (await textContext.prior(userId, conversationId, session)).reverse();
+      const xlsxEditPlan = await require('../xlsx/sourceCopy').atAdmission({
+        message, attached:canonicalFiles, prior, model, user:userId, session, outputFile, webPlan,
+      });
       const textBudget = await textContext.estimate(userId, [...prior, { role: "user", content: message, attachments: canonicalFiles }], model, session);
       const exact = require("../files/exactTranscription");
       const exactBytes = !outputFile && exact.potential([...prior, { role: "user", attachments: canonicalFiles }], model) ? exact.reserveBytes : 0;
@@ -134,8 +137,9 @@ const acceptTurn = async ({ userId, payload }) => {
           modelId,
           message,
           files: canonicalFiles,
-          pdfCellPlan: !webPlan && !outputFile ? require('../pdfCell').plan(message, canonicalFiles, model) : null,
-          docxQualityPlan: !webPlan && !outputFile && require('../docx/policy').enabled(model)
+          xlsxEditPlan,
+          pdfCellPlan: !xlsxEditPlan && !webPlan && !outputFile ? require('../pdfCell').plan(message, canonicalFiles, model) : null,
+          docxQualityPlan: !xlsxEditPlan && !webPlan && !outputFile && require('../docx/policy').enabled(model)
             ? require('../docx/signatureQuality').plan(message, canonicalFiles) : null,
           outputFile: resume?.outputFile || outputFile,
           webPlan,

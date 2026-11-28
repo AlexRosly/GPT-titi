@@ -1,8 +1,10 @@
 const store=require('../files/store');const {limits,fail}=require('./policy');
 const path=require('node:path');
-async function candidates(turn,model){
- const history=await require('../files/textContext').forTurn(turn);const found=new Map();
+async function candidates(turn,model,history){
+ history ||= await require('../files/textContext').forTurn(turn);
+ const found=new Map();
  for(const m of history)for(const a of m.attachments||[]){
+  if(turn.xlsxEditPlan && String(a.fileId)!==turn.xlsxEditPlan.sourceFileId)continue;
   if(a.storage!=='private'||!store.idOK(String(a.fileId)))continue;
   let f;try{f=await store.owned(turn.user,String(a.fileId));}catch(e){if(e.fileError==='FILE_NOT_FOUND')continue;throw e;}
   const ext=path.extname(f.originalName).slice(1).toLowerCase();

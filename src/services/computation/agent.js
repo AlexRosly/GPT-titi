@@ -16,7 +16,7 @@ async function run(turn,token,model,messages,firstCall,usage,available,client,pa
   let transcript=messages.map(m=>({...m}));let call=firstCall;
   while(call){
    if(controller.signal.aborted)throw policy.fail('COMPUTE_ABORTED');
-   const executed=await require('./execute').run({turn,token,model,call,available,transcript,initialUsage:usage,save,signal:controller.signal,completionAllowed:!turn.outputFile});
+   const executed=await require('./execute').run({turn,token,model,call,available,transcript,initialUsage:usage,save,signal:controller.signal,completionAllowed:!turn.outputFile||Boolean(turn.xlsxEditPlan)});
    if(executed.deferred)return executed;
    const {result,next}=executed;
    controller.signal.throwIfAborted();
@@ -27,7 +27,8 @@ async function run(turn,token,model,messages,firstCall,usage,available,client,pa
    transcript=docxContinuation.compact(transcript,next);
    transcript.push({role:'assistant',content:null,tool_calls:[call]},{role:'tool',tool_call_id:call.id,content:JSON.stringify(docxContinuation.toolResult(call,result,next))});
    if(controller.signal.aborted||Date.now()>deadline-1000)throw policy.fail('COMPUTE_TIMEOUT');
-   const options=next.runs<l.runs&&next.executionMs<l.totalMs&&next.calls<l.calls-1?{tools:turn.docxQualityPlan?require('../docx/policy').tools:policy.toolsFor(model),tool_choice:'auto',parallel_tool_calls:false}:{};
+   const tools=turn.xlsxEditPlan?require('../xlsx/policy').tools:turn.docxQualityPlan?require('../docx/policy').tools:policy.toolsFor(model);
+   const options=next.runs<l.runs&&next.executionMs<l.totalMs&&next.calls<l.calls-1?{tools,tool_choice:'auto',parallel_tool_calls:false}:{};
    await accounting.begin(turn,token,transcript,options.tools);
    let response;
    try{response=await client.chat.completions.create({model:turn.modelId,messages:transcript,stream:false,max_completion_tokens:l.outputTokens,...options},{signal:controller.signal,timeout:Math.min(45000,deadline-Date.now())});}

@@ -74,10 +74,13 @@ async function publish(job,token,keys,output,errorCode=null){
    const format=adapters.get(job.adapter);
    if(!output?.report?.structuralChecksPassed||output.report.sourceChecksum!==job.sourceChecksum||output.report.matched!==format.expected(job.plan)||output.report.changed!==saved.changed||output.report.matched!==saved.matched||
     format.processed(output.report)!==saved.total||output.report.chunks!==saved.chunks||adapters.get(job.adapter).hash(Buffer.from(output.buffer))!==output.report.resultChecksum)throw fail(format.verificationFailed);
-   if(job.adapter==='xlsx-add-sheet-v1' && (current.xlsxEditPlan?.operation!=='append_sheet' ||
-      current.xlsxEditPlan.sourceFileId!==String(job.sourceFile) || current.xlsxEditPlan.sheetName!==job.plan.sheetName ||
-      output.report.operation!=='append_sheet' || output.report.sheetName!==job.plan.sheetName || !output.report.originalSheetsByteIdentical))
-    throw fail(format.verificationFailed);
+   const structure=require('../xlsx/policy').structureFor(current.xlsxEditPlan);
+   if (structure || job.adapter==='xlsx-add-sheet-v1' || job.adapter==='xlsx-rename-sheet-v1') {
+    if (structure?.adapter!==job.adapter || current.xlsxEditPlan.sourceFileId!==String(job.sourceFile) ||
+        current.xlsxEditPlan.sourceChecksum!==job.sourceChecksum || current.xlsxEditPlan.sheetName!==job.plan.sheetName ||
+        current.xlsxEditPlan.fromSheet!==job.plan.fromSheet || !require('../xlsx/sourceCopy').matchesStructure(current.xlsxEditPlan,output.report))
+     throw fail(format.verificationFailed);
+   }
    const source=await require('../../models/managedFile').updateOne({_id:job.sourceFile,user:job.user,status:'ready',checksum:job.sourceChecksum,
     $or:[{expiresAt:null},{expiresAt:{$gt:new Date()}}]},{$set:{updatedAt:new Date()}},{session});if(!source.matchedCount)throw fail('FILE_NOT_FOUND');
    const prepared=Buffer.from(output.buffer),refs=state.files||[],replacements=refs.filter(f=>f.name.normalize('NFC').toLowerCase()===job.plan.filename.normalize('NFC').toLowerCase());

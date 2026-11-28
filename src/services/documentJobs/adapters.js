@@ -23,11 +23,12 @@ function get(name) {
       summary:r=>'Edited DOCX attached. Checked '+r.processedParagraphs+' body paragraphs and replaced '+r.changed+' matching paragraphs. Structural checks passed.',
       run:(buffer,action,plan,options)=>require('./process').run(buffer,action,plan,{...options,adapter:name})};
   }
-  if(name==='xlsx-add-sheet-v1'){
+  if(name==='xlsx-add-sheet-v1' || name==='xlsx-rename-sheet-v1'){
+    const rename=name==='xlsx-rename-sheet-v1';
     return {limits:require('../xlsx/policy').limits,unitsPerChunk:1,hash:require('../xlsx/engine').hash,extension:'xlsx',
       sourceChanged:'XLSX_SOURCE_CHANGED',verificationFailed:'XLSX_VERIFICATION_FAILED',
-      total:()=>1,expected:()=>1,processed:r=>r.addedSheets,
-      summary:r=>`Додано порожній аркуш «${r.sheetName}» у кінець книги. Аркушів у копії — ${r.sheetCount}.`,
+      total:()=>1,expected:()=>1,processed:r=>rename?r.renamedSheets:r.addedSheets,
+      summary:r=>rename ? 'Аркуш «'+r.previousName+'» перейменовано на «'+r.sheetName+'». Формул у клітинках з оновленим посиланням — '+r.updatedCellFormulas+'.' : `Додано порожній аркуш «${r.sheetName}» у кінець книги. Аркушів у копії — ${r.sheetCount}.`,
       run:(buffer,action,plan,options)=>require('./process').run(buffer,action,plan,{...options,adapter:name})};
   }
   if(name!=='xlsx-v1')throw fail('DOCUMENT_ADAPTER_UNSUPPORTED');

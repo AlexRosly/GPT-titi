@@ -1,7 +1,7 @@
 const {Schema,model}=require('mongoose');
 const schema=new Schema({
  user:{type:Schema.Types.ObjectId,required:true},turn:{type:Schema.Types.ObjectId,required:true},turnId:{type:String,required:true},attempt:{type:Number,required:true},
- adapter:{type:String,required:true,enum:['xlsx-v1','docx-text-v1','xlsx-add-sheet-v1']},sourceFile:{type:Schema.Types.ObjectId,required:true},sourceChecksum:{type:String,required:true},
+ adapter:{type:String,required:true,enum:['xlsx-v1','docx-text-v1','xlsx-add-sheet-v1','xlsx-rename-sheet-v1']},sourceFile:{type:Schema.Types.ObjectId,required:true},sourceChecksum:{type:String,required:true},
  plan:{type:Schema.Types.Mixed,required:true},selection:{type:Schema.Types.Mixed,required:true},
  status:{type:String,enum:['queued','running','ready','failed','cancelled'],default:'queued'},
  cursor:{type:Number,default:0},total:{type:Number,default:0},chunks:{type:Number,default:0},stagedBytes:{type:Number,default:0},

@@ -2,7 +2,7 @@ const policy=require('./policy'),store=require('../files/store'),{fail}=require(
 async function run({turn,token,model,call,available,signal,completionAllowed}){
  if(!policy.enabled(model))throw fail('XLSX_EDIT_DISABLED');
  const args=policy.parse(call.function.name,call.function.arguments),prior=turn.computeState.files||[];
- const append=turn.xlsxEditPlan?.operation==='append_sheet';
+ const structure=policy.structureFor(turn.xlsxEditPlan);
  if(!policy.toolsForTurn(turn).some(t=>t.function.name===call.function.name))throw fail('XLSX_INVALID_ACTION');
  if(turn.xlsxEditPlan && args.fileId!==turn.xlsxEditPlan.sourceFileId)throw fail('XLSX_SOURCE_MISMATCH');
  if(!available.some(f=>f.fileId===args.fileId)&&!prior.some(f=>f.fileId===args.fileId))throw fail('COMPUTE_FILE_FORBIDDEN');
@@ -11,13 +11,14 @@ async function run({turn,token,model,call,available,signal,completionAllowed}){
  if(call.function.name!=='inspect_xlsx'){
   if(turn.xlsxEditPlan && turn.outputFile)args.filename=turn.outputFile.filename;
   if(!completionAllowed)throw fail('XLSX_TERMINAL_ACTION_REQUIRED');
-  const selection=append?turn.computeState.xlsxWorkbookInspection:turn.computeState.xlsxSelections?.[args.selectionId];
+  const selection=structure?turn.computeState.xlsxWorkbookInspection:turn.computeState.xlsxSelections?.[args.selectionId];
   if(!selection||selection.fileId!==args.fileId||selection.sourceChecksum!==args.sourceChecksum||file.checksum!==args.sourceChecksum)throw fail('XLSX_INSPECTION_REQUIRED');
   if(args.filename.normalize('NFC').toLowerCase()===file.originalName.normalize('NFC').toLowerCase())throw fail('XLSX_NEW_FILENAME_REQUIRED');
-  if(append){
+  if(structure){
    args.sheetName=turn.xlsxEditPlan.sheetName;
+   if(turn.xlsxEditPlan.operation==='rename_sheet')args.fromSheet=turn.xlsxEditPlan.fromSheet;
    signal?.throwIfAborted();
-   return require('../documentJobs/queue').enqueue({turn,token,args,selection,adapter:'xlsx-add-sheet-v1'});
+   return require('../documentJobs/queue').enqueue({turn,token,args,selection,adapter:structure.adapter});
   }
   if(require('./formulaEdit').isPlan(args.operations))require('./formulaEdit').targets(args.operations,selection);
   else args.operations=policy.valueOperations(args.operations,selection);
@@ -29,7 +30,7 @@ async function run({turn,token,model,call,available,signal,completionAllowed}){
  const remainingMs=computeLimits.totalMs-(turn.computeState.executionMs||0);
  if(remainingMs<=0)throw fail('COMPUTE_RUN_LIMIT');
  const {inspection}=await require('./process').run(buffer,'inspect',args,{signal,timeoutMs:Math.min(60000,computeLimits.runMs,remainingMs)});
- if(append && args.sheet===null){
+ if(structure && args.sheet===null){
   const evidence={fileId:args.fileId,sourceChecksum:inspection.checksum};
   return {result:{ok:true,text:JSON.stringify(inspection),truncated:false},prepared:[],statePatch:{xlsxWorkbookInspection:evidence}};
  }

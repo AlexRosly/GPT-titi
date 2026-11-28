@@ -556,9 +556,9 @@ const processTurn = async (claimed) => {
       fileTools.tools = xlsx.toolsForTurn(turn);
       fileTools.tool_choice = {type:'function', function:{name:'inspect_xlsx'}};
       fileTools.parallel_tool_calls = false;
-      const editInstructions = turn.xlsxEditPlan.operation === 'append_sheet'
-        ? 'Inspect the workbook index with sheet=null, range=null, where=null, offset=0. Use append_xlsx_sheet alone to return the copy with the requested blank sheet.'
-        : xlsx.instructions;
+      const structure = xlsx.structureFor(turn.xlsxEditPlan);
+      const editInstructions = structure ? 'Inspect the workbook index with sheet=null, range=null, where=null, offset=0. Then use ' +
+        structure.tool.function.name + ' to return the requested copy.' : xlsx.instructions;
       messages[0].content += ' Inspect and edit the original workbook using the following source. ' + editInstructions +
         '\nCOMPUTATION_FILES: ' + JSON.stringify(computeFiles);
       if (turn.outputFile) messages[0].content += '\nRequested output filename: ' + JSON.stringify(turn.outputFile.filename);

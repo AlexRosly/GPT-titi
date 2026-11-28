@@ -280,13 +280,13 @@ for (const apiMode of ['chat_completions','responses']) {
     const manifest = require('../xlsx/fixtures').creationManifest();
     const steps = [{name:'create_file',args:{filename:'new.xlsx',content:JSON.stringify(manifest),summary:'Книга готова'}}];
     if (apiMode === 'responses') steps.push({text:'Книга готова'});
-    let callId = 0, expectedSource = null, structuralEdit = false;
+    let callId = 0, expectedSource = null, editTool = 'edit_xlsx';
     function next(request) {
       const step = steps.shift();
       assert.ok(step,'Unexpected provider request');
       const names = (request.tools || []).map(tool => (tool.function || tool).name);
       if (expectedSource) {
-        assert.deepEqual(names.slice().sort(), [structuralEdit?'append_xlsx_sheet':'edit_xlsx','inspect_xlsx']);
+        assert.deepEqual(names.slice().sort(), [editTool,'inspect_xlsx'].sort());
         if (step.firstInspection) assert.equal(request.tool_choice?.function?.name || request.tool_choice?.name, 'inspect_xlsx');
         if (step.firstInspection) {
           const prompt = request.instructions || JSON.stringify(request.messages);
@@ -318,8 +318,8 @@ for (const apiMode of ['chat_completions','responses']) {
         })();
       });
     }
-    async function send(message, outputFile) {
-      const admitted = await accept({userId:user.id,payload:{clientMessageId:crypto.randomUUID(),conversationId:conversation.id,modelId,message,files:[],outputFile}});
+    async function send(message, outputFile, files=[], chat=conversation) {
+      const admitted = await accept({userId:user.id,payload:{clientMessageId:crypto.randomUUID(),conversationId:chat.id,modelId,message,files,outputFile}});
       await worker.processTurn(await worker.claimTurn(admitted.turn.turnId));
       return admitted.turn.turnId;
     }
@@ -400,7 +400,7 @@ for (const apiMode of ['chat_completions','responses']) {
     steps.push({name:'create_file',args:{filename:'separate.xlsx',content:JSON.stringify(manifest),summary:'Нова книга'}});
     if (apiMode === 'responses') steps.push({text:'Нова книга'});
     assert.equal((await attachment(await send('Створи нову книгу Excel.'))).file.originalName,'separate.xlsx');
-    structuralEdit = true;
+    editTool = 'append_xlsx_sheet';
     async function addSheetTo(original) {
       expectedSource = original.file.id;
       steps.push({name:'inspect_xlsx',firstInspection:true,args:{fileId:expectedSource,sheet:null,range:null,where:null,offset:0}},
@@ -434,6 +434,46 @@ for (const apiMode of ['chat_completions','responses']) {
     assert.equal(noAttachment.computation.status,'partial');
     assert.equal(noAttachment.computation.reason,'XLSX_SHEET_EXISTS');
     assert.equal(await models.ChatBillingLedger.countDocuments({turnId:duplicate}),1);
+    // Use the last returned copy from history in one mode and a first-message attachment
+    // in a separate chat in the other. The model cannot replace either worksheet title.
+    editTool = 'rename_xlsx_sheet';
+    expectedSource = added.file.id;
+    const useAttachment = apiMode === 'responses';
+    const renameChat = useAttachment ? await models.ChatConversation.create({user:user.id,modelId}) : conversation;
+    const files = useAttachment ? [{fileId:expectedSource,storage:'private'}] : [];
+    steps.push({name:'inspect_xlsx',firstInspection:true,args:{fileId:expectedSource,sheet:null,range:null,where:null,offset:0}},
+      {name:editTool,args:{fileId:expectedSource,sourceChecksum:added.file.checksum,filename:'renamed.xlsx'}});
+    const renameId = await send('У книзі перейменуй аркуш «Дані» на «Витрати листопада» й поверни оновлену копію.',
+      undefined,files,renameChat);
+    const renameTurn = await models.ChatTurn.findOne({turnId:renameId});
+    assert.deepEqual(renameTurn.xlsxEditPlan,{sourceFileId:added.file.id,sourceChecksum:added.file.checksum,
+      operation:'rename_sheet',fromSheet:'Дані',sheetName:'Витрати листопада'});
+    assert.equal((await Job.findOne({turn:renameTurn._id})).adapter,'xlsx-rename-sheet-v1');
+    await queue.runOnce();
+    await worker.recoverExpired();
+    await worker.recoverExpired();
+    const renamed = await attachment(renameId);
+    assert.equal(renamed.file.documentEdit.sourceFileId,added.file.id);
+    assert.equal(renamed.file.documentEdit.operation,'rename_sheet');
+    assert.equal(renamed.file.documentEdit.updatedCellFormulas,1);
+    const actual = new (require('exceljs').Workbook)();
+    await actual.xlsx.load(renamed.buffer);
+    assert.deepEqual(actual.worksheets.map(sheet=>sheet.name),['Витрати листопада','Підсумок','Контроль']);
+    assert.deepEqual(actual.getWorksheet('Підсумок').getCell('B2').value,{formula:"SUM('Витрати листопада'!D2:D3)",result:34});
+    assert.deepEqual((await store.read(user.id,added.file.id)).buffer,added.buffer);
+    expectedSource = renamed.file.id;
+    steps.push({name:'inspect_xlsx',firstInspection:true,args:{fileId:expectedSource,sheet:null,range:null,where:null,offset:0}},
+      {name:editTool,args:{fileId:expectedSource,sourceChecksum:renamed.file.checksum,filename:'collision.xlsx'}});
+    const collision = await send('Перейменуй аркуш «Витрати листопада» на «Підсумок» і поверни копію.',undefined,[],renameChat);
+    await queue.runOnce();
+    await worker.recoverExpired();
+    const stopped = await models.ChatTurn.findOne({turnId:collision});
+    const response = await models.ChatMessage.findById(stopped.assistantMessage);
+    assert.equal(response.attachments.length,0);
+    assert.equal(response.computation.reason,'XLSX_SHEET_EXISTS');
+    assert.equal(await File.countDocuments({user:user.id,originalName:'collision.xlsx'}),0);
+    assert.equal(await models.ChatBillingLedger.countDocuments({turnId:collision}),1);
+
     assert.equal(steps.length,0);
   });
 }

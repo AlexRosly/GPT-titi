@@ -27,7 +27,7 @@ async function run(turn,token,model,messages,firstCall,usage,available,client,pa
    transcript=docxContinuation.compact(transcript,next);
    transcript.push({role:'assistant',content:null,tool_calls:[call]},{role:'tool',tool_call_id:call.id,content:JSON.stringify(docxContinuation.toolResult(call,result,next))});
    if(controller.signal.aborted||Date.now()>deadline-1000)throw policy.fail('COMPUTE_TIMEOUT');
-   const tools=turn.xlsxEditPlan?require('../xlsx/policy').tools:turn.docxQualityPlan?require('../docx/policy').tools:policy.toolsFor(model);
+   const tools=turn.xlsxEditPlan?require('../xlsx/policy').toolsForTurn(turn):turn.docxQualityPlan?require('../docx/policy').tools:policy.toolsFor(model);
    const options=next.runs<l.runs&&next.executionMs<l.totalMs&&next.calls<l.calls-1?{tools,tool_choice:'auto',parallel_tool_calls:false}:{};
    await accounting.begin(turn,token,transcript,options.tools);
    let response;

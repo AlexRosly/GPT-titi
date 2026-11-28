@@ -280,13 +280,13 @@ for (const apiMode of ['chat_completions','responses']) {
     const manifest = require('../xlsx/fixtures').creationManifest();
     const steps = [{name:'create_file',args:{filename:'new.xlsx',content:JSON.stringify(manifest),summary:'Книга готова'}}];
     if (apiMode === 'responses') steps.push({text:'Книга готова'});
-    let callId = 0, expectedSource = null;
+    let callId = 0, expectedSource = null, structuralEdit = false;
     function next(request) {
       const step = steps.shift();
       assert.ok(step,'Unexpected provider request');
       const names = (request.tools || []).map(tool => (tool.function || tool).name);
       if (expectedSource) {
-        assert.deepEqual(names.slice().sort(), ['edit_xlsx','inspect_xlsx']);
+        assert.deepEqual(names.slice().sort(), [structuralEdit?'append_xlsx_sheet':'edit_xlsx','inspect_xlsx']);
         if (step.firstInspection) assert.equal(request.tool_choice?.function?.name || request.tool_choice?.name, 'inspect_xlsx');
         if (step.firstInspection) {
           const prompt = request.instructions || JSON.stringify(request.messages);
@@ -400,6 +400,40 @@ for (const apiMode of ['chat_completions','responses']) {
     steps.push({name:'create_file',args:{filename:'separate.xlsx',content:JSON.stringify(manifest),summary:'Нова книга'}});
     if (apiMode === 'responses') steps.push({text:'Нова книга'});
     assert.equal((await attachment(await send('Створи нову книгу Excel.'))).file.originalName,'separate.xlsx');
+    structuralEdit = true;
+    async function addSheetTo(original) {
+      expectedSource = original.file.id;
+      steps.push({name:'inspect_xlsx',firstInspection:true,args:{fileId:expectedSource,sheet:null,range:null,where:null,offset:0}},
+        {name:'append_xlsx_sheet',args:{fileId:expectedSource,sourceChecksum:original.file.checksum,filename:'added-'+original.file.originalName}});
+      const id = await send('У файлі '+original.file.originalName+' додай порожній аркуш «Контроль» у кінець книги й поверни оновлену копію.',
+        apiMode === 'responses' ? {filename:'copy-'+original.file.originalName} : undefined);
+      const admitted = await models.ChatTurn.findOne({turnId:id});
+      assert.equal(admitted.xlsxEditPlan.sheetName,'Контроль');
+      const job = await Job.findOne({turn:admitted._id});
+      assert.equal(job.adapter,'xlsx-add-sheet-v1');
+      assert.equal(String(job.sourceFile), expectedSource);
+      await queue.runOnce();
+      await worker.recoverExpired();
+      await worker.recoverExpired();
+      return id;
+    }
+    const added = await attachment(await addSheetTo(final));
+    assert.equal(added.file.documentEdit.operation,'append_sheet');
+    assert.equal(added.file.documentEdit.sourceFileId, final.file.id);
+    const nextBook = engine.load(added.buffer);
+    assert.deepEqual(nextBook.sheets.map(s=>s.name),['Дані','Підсумок','Контроль']);
+    assert.equal(engine.sheetData(nextBook,'Контроль').rows.length,0);
+    const prevBook = engine.load(final.buffer);
+    for (const sheet of prevBook.sheets) assert.deepEqual(nextBook.parts.get(sheet.path),prevBook.parts.get(sheet.path));
+    assert.deepEqual((await store.read(user.id,final.file.id)).buffer,final.buffer);
+    // The same title requested again must never produce a numbered or overwritten sheet.
+    const duplicate = await addSheetTo(added);
+    const duplicateTurn = await models.ChatTurn.findOne({turnId:duplicate});
+    const noAttachment = await models.ChatMessage.findById(duplicateTurn.assistantMessage);
+    assert.equal(noAttachment.attachments.length,0);
+    assert.equal(noAttachment.computation.status,'partial');
+    assert.equal(noAttachment.computation.reason,'XLSX_SHEET_EXISTS');
+    assert.equal(await models.ChatBillingLedger.countDocuments({turnId:duplicate}),1);
     assert.equal(steps.length,0);
   });
 }

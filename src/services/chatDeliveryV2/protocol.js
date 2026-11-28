@@ -93,6 +93,8 @@ const CODES = {
   INVALID_PDF_DOCUMENT: ["The PDF is damaged or its text cannot be read. Export a new copy with a text layer.", false],
   PDF_PROCESSING_TIMEOUT: ["PDF processing exceeded the time limit. Use a smaller document.", false],
   PDF_PROCESSING_BUSY: ["PDF processing is busy. Please try again shortly.", true],
+  XLSX_APPEND_NAME_REQUIRED: ["Give the new worksheet a valid Excel name. Put multiword names in quotes.", false],
+  XLSX_APPEND_SCOPE: ["This edit supports adding one blank worksheet at the end. Request one sheet and specify its name.", false],
   XLSX_SOURCE_REQUIRED: ["Attach the original Excel workbook or use its exact filename in this conversation.", false],
   XLSX_SOURCE_AMBIGUOUS: ["Several Excel workbooks match. Specify the source filename or attach one workbook.", false],
   XLSX_EDIT_DISABLED: ["Editing an existing Excel workbook is unavailable for this model or server.", false],

@@ -22,6 +22,11 @@ function text(value, max = 8000) {
   if (typeof value !== 'string' || value.length > max || /[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]/.test(value) || Buffer.from(value).toString('utf8') !== value) throw fail('INVALID_DOCUMENT_CONTENT');
   return value;
 }
+function validSheetName(name) {
+  return typeof name === 'string' && name.length <= 31 && name.trim().length > 0 &&
+    Buffer.from(name).toString() === name && !/[\x00-\x1f\[\]:*?/\\\ufffe\uffff]/.test(name) &&
+    !/^'|'$/.test(name) && name.toLowerCase() !== 'history';
+}
 function validateXlsxCell(cell) {
   if (typeof cell === 'string') return text(cell, 4000);
   if (cell === null || typeof cell === 'boolean' || Number.isFinite(cell)) return;
@@ -46,7 +51,7 @@ function validate(ext, content) {
     for (const sheet of value.sheets) {
       keys(sheet, ['name', 'rows']); text(sheet.name, 31);
       const name = sheet.name.toLowerCase();
-      if (!sheet.name.trim() || /[\x00-\x1f\[\]:*?/\\]/.test(sheet.name) || /^'|'$/.test(sheet.name) || name === 'history' || names.has(name)) throw fail('INVALID_SHEET_NAME');
+      if (!validSheetName(sheet.name) || names.has(name)) throw fail('INVALID_SHEET_NAME');
       names.add(name);
       if (!Array.isArray(sheet.rows) || !sheet.rows.length || sheet.rows.length > 2000) throw fail('DOCUMENT_LIMIT_EXCEEDED');
       for (const row of sheet.rows) {
@@ -111,4 +116,4 @@ async function render(spec, content) {
   });
   return { name: spec.filename, mimetype: mimes[ext], buffer: Buffer.from(rendered.buffer), generatedPreview: rendered.generatedPreview };
 }
-module.exports = { extensions, instructions, validate, preview, render, mimes };
+module.exports = { extensions, instructions, validate, validSheetName, preview, render, mimes };

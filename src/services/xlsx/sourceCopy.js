@@ -15,8 +15,10 @@ const outputClause = /(?<![\p{L}\p{N}_])(?:поверни|поверніть|з�
 function chooseSource(message, attached, prior) {
   if (typeof message !== 'string') return null;
   const text = normalize(message);
-  if (!edit.test(text) || guidance.test(text) || otherFormat.test(text)) return null;
-  const action = text.match(edit);
+  if (guidance.test(text) || otherFormat.test(text)) return null;
+  const append = require('./appendRequest').match(message.normalize('NFC'));
+  const action = append?.action || text.match(edit);
+  if (!action) return null;
   const creating = text.match(create);
   if (creating && creating.index < action.index) {
     const initial = text.slice(creating.index, action.index);
@@ -26,9 +28,9 @@ function chooseSource(message, attached, prior) {
   const latestAttachments = groups.find(group => group.length) || [];
   // An output basename after “save as” or “поверни” does not identify the input.
   const rest = text.slice(action.index + action[0].length);
-  const sourceText = text.slice(0, action.index + action[0].length) + rest.split(outputClause, 1)[0];
+  const sourceText = append ? normalize(append.sourceText) : text.slice(0, action.index + action[0].length) + rest.split(outputClause, 1)[0];
   const mentionsFilename = /\.xlsx(?![\p{L}\p{N}_])/u.test(sourceText);
-  if (!mentionsFilename && !workbook.test(text) && !(latestAttachments.length && latestAttachments.every(isWorkbook) && (attached.length || copy.test(text)))) return null;
+  if (!mentionsFilename && !workbook.test(text) && !(latestAttachments.length && latestAttachments.every(isWorkbook) && (attached.length || copy.test(text) || append))) return null;
   // A new attachment takes precedence. An explicit older basename can select an earlier turn.
   const named = group => group.filter(f => {
     const name = normalize(f.originalName);
@@ -51,7 +53,10 @@ function chooseSource(message, attached, prior) {
     candidates = group?.filter(isWorkbook) || [];
   }
   const ids = [...new Set(candidates.map(f => String(f.fileId)))];
-  if (ids.length === 1) return {sourceFileId:ids[0]};
+  if (ids.length === 1) {
+    if (append?.error) return {error:append.error};
+    return append ? {sourceFileId:ids[0],operation:'append_sheet',sheetName:append.sheetName} : {sourceFileId:ids[0]};
+  }
   return {error:ids.length ? 'XLSX_SOURCE_AMBIGUOUS' : 'XLSX_SOURCE_REQUIRED'};
 }
 
@@ -75,7 +80,14 @@ async function atAdmission({message, attached, prior, model, user, session, outp
 
 function unverified(turn, reason = 'XLSX_COPY_UNVERIFIED') {
   const state = turn.computeState || {};
-  const text = reason === 'USER_CANCELLED' ? 'Редагування книги зупинено.' :
+  const structureMessages = {
+    XLSX_SHEET_EXISTS:'У книзі вже є аркуш із такою назвою. Вкажіть іншу назву.',
+    XLSX_WORKBOOK_PROTECTED:'Структура книги захищена або в ній ведеться журнал змін. Потрібна копія, у якій дозволено додавати аркуші.',
+    XLSX_STRUCTURE_DEPENDENCY:'У книзі є формули, результат яких може змінитися від додавання аркуша. Редактор не зміг перевірити їх перерахунок.',
+    XLSX_STRUCTURE_METADATA:'Редактор не зміг перевірити каталог аркушів у цій книзі.',
+  };
+  const text = reason === 'USER_CANCELLED' ? 'Редагування книги зупинено.' : turn.xlsxEditPlan?.operation === 'append_sheet'
+    ? structureMessages[reason] || 'Редактор не підтвердив додавання порожнього аркуша. Копію не видано.' :
     `Редактор не підтвердив збереження копії (${reason}). Уточніть потрібну клітинку або назву рядка та стовпця.`;
   return {assistantText:text, computation:{kind:'document', status:'partial', reason, files:[], runs:state.runs, executionMs:state.executionMs}};
 }
@@ -90,7 +102,12 @@ function publication(turn) {
       state.files?.length !== 1 || result.files?.length !== 1 || state.files[0].fileId !== result.files[0].fileId) {
     return unverified(turn, result?.reason || state.lastActionError);
   }
-  return {assistantText:require('../documentJobs/adapters').get('xlsx-v1').summary(report), computation:{...result, files:state.files}};
+  const structural = turn.xlsxEditPlan.operation === 'append_sheet';
+  if (structural !== (report.operation === 'append_sheet')) return unverified(turn);
+  if (structural && (report.sheetName !== turn.xlsxEditPlan.sheetName ||
+      report.originalSheetsByteIdentical !== true || report.addedSheets !== 1)) return unverified(turn);
+  return {assistantText:require('../documentJobs/adapters').get(structural ? 'xlsx-add-sheet-v1' : 'xlsx-v1').summary(report),
+    computation:{...result, files:state.files}};
 }
 
 function matchesFile(turn, file) {
@@ -99,6 +116,8 @@ function matchesFile(turn, file) {
     file.mimetype === require('../files/office').mimes.xlsx && (!turn.outputFile || file.originalName === turn.outputFile.filename) &&
     edit?.sourceFileId === turn.xlsxEditPlan.sourceFileId && edit.sourceChecksum === turn.xlsxEditPlan.sourceChecksum &&
     edit.structuralChecksPassed === true && edit.otherPartsByteIdentical === true &&
+    (turn.xlsxEditPlan.operation !== 'append_sheet' || edit.operation === 'append_sheet' && edit.sheetName === turn.xlsxEditPlan.sheetName &&
+      edit.originalSheetsByteIdentical === true && edit.addedSheets === 1) &&
     edit.resultChecksum === report.resultChecksum && file.checksum === report.resultChecksum);
 }
 

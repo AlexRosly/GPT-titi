@@ -553,10 +553,13 @@ const processTurn = async (claimed) => {
         await failTurn(turn, leaseToken, errorFor(computeEnabled && xlsx.enabled(fileModel) ? 'XLSX_SOURCE_REQUIRED' : 'XLSX_EDIT_DISABLED'), {knownNoCharge:true});
         return;
       }
-      fileTools.tools = xlsx.tools;
+      fileTools.tools = xlsx.toolsForTurn(turn);
       fileTools.tool_choice = {type:'function', function:{name:'inspect_xlsx'}};
       fileTools.parallel_tool_calls = false;
-      messages[0].content += ' Inspect and edit the original workbook using the following source. ' + xlsx.instructions +
+      const editInstructions = turn.xlsxEditPlan.operation === 'append_sheet'
+        ? 'Inspect the workbook index with sheet=null, range=null, where=null, offset=0. Use append_xlsx_sheet alone to return the copy with the requested blank sheet.'
+        : xlsx.instructions;
+      messages[0].content += ' Inspect and edit the original workbook using the following source. ' + editInstructions +
         '\nCOMPUTATION_FILES: ' + JSON.stringify(computeFiles);
       if (turn.outputFile) messages[0].content += '\nRequested output filename: ' + JSON.stringify(turn.outputFile.filename);
     } else if (computeEnabled) {

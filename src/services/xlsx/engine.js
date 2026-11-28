@@ -332,13 +332,7 @@ async function assemble(book,args,saved,records){
  if(/<calcPr\b/.test(workbook))workbook=workbook.replace(/<calcPr\b[^>]*>/,tag=>tag.replace(/\s+(?:calcId|fullCalcOnLoad|forceFullCalc)\s*=\s*(?:"[^"]*"|'[^']*')/g,'').replace(/(\/?)>$/,' calcId="0" fullCalcOnLoad="1" forceFullCalc="1"$1>'));
  else {const later=/<(?:oleSize|customWorkbookViews|pivotCaches|smartTagPr|smartTagTypes|webPublishing|fileRecoveryPr|webPublishObjects|extLst)\b/.exec(workbook);const at=later?.index??workbook.lastIndexOf('</workbook>');if(at<0)throw fail('XLSX_UNSUPPORTED');workbook=workbook.slice(0,at)+calc+workbook.slice(at);}
  parts.set('xl/workbook.xml',Buffer.from(workbook));
- const zip=new(require('jszip'))();for(const [name,b]of parts)zip.file(name,b,{createFolders:false});
- const buffer=await zip.generateAsync({type:'nodebuffer',compression:'DEFLATE',compressionOptions:{level:6}});
- if(buffer.length>require('../files/config').generatedMaxBytes())throw fail('COMPUTE_OUTPUT_LIMIT');
- // Reopen the final container; verify untouched part bytes and the exact edited XML.
- const verified=load(buffer);
- if(verified.parts.size!==parts.size)throw fail('XLSX_VERIFICATION_FAILED');
- for(const [name,b]of parts)if(!verified.parts.get(name)?.equals(b))throw fail('XLSX_VERIFICATION_FAILED');
+ const {buffer,verified}=await writeVerified(parts);
  if(calculationPlan)formulaEdit.verify(verified,calculationPlan);
  const verifiedValues=valuePlan?.report.verifiedCount||0;
  return {buffer,report:{version:1,sourceChecksum:book.checksum,resultChecksum:hash(buffer),sheet:saved.sheet,...totals,processedRows:rows.length,chunks:records.length,
@@ -346,6 +340,16 @@ async function assemble(book,args,saved,records){
   ...(formulaPlan?{formulaTargets:formulaPlan.targetCount,verifiedFormulas:formulaPlan.verifiedCount}:
      {verifiedFormulas:verifiedValues,valueRecalculation:valuePlan?.report||{verifiedCount:0,verifiedSample:[],unverifiedCount:0,unverifiedSample:[],clearedRangeCells:0}}),
   recalculateOnOpen:true,structuralChecksPassed:true}};
+}
+async function writeVerified(parts){
+ const zip=new(require('jszip'))();for(const [name,b]of parts)zip.file(name,b,{createFolders:false});
+ const buffer=await zip.generateAsync({type:'nodebuffer',compression:'DEFLATE',compressionOptions:{level:6}});
+ if(buffer.length>require('../files/config').generatedMaxBytes())throw fail('COMPUTE_OUTPUT_LIMIT');
+ // Reopen the final container; verify untouched part bytes and the exact edited XML.
+ const verified=load(buffer);
+ if(verified.parts.size!==parts.size)throw fail('XLSX_VERIFICATION_FAILED');
+ for(const [name,b]of parts)if(!verified.parts.get(name)?.equals(b))throw fail('XLSX_VERIFICATION_FAILED');
+ return {buffer,verified};
 }
 function removeCalcChain(parts){
  const relFile='xl/_rels/workbook.xml.rels', typesFile='[Content_Types].xml';
@@ -366,4 +370,4 @@ function removeCalcChain(parts){
  });
  if(removed.size)removeElements(typesFile,n=>n.local==='Override'&&removed.has(attr(n,'PartName')));
 }
-module.exports={escape,encodeCellText,load,inspect,prepare,chunks,assemble,hash,cells,sheetData,selection};
+module.exports={parse,xmlOf,writeVerified,escape,encodeCellText,load,inspect,prepare,chunks,assemble,hash,cells,sheetData,selection};

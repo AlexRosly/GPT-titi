@@ -1,6 +1,7 @@
 const {parentPort,workerData}=require('node:worker_threads');
 const batch=workerData.adapter==='docx-text-v1';
 const engines=new Map([
+ ['xlsx-insert-rows-v1','../xlsx/insertRows'],
  ['docx-text-v1','../docxBatch/engine'],['xlsx-v1','../xlsx/engine'],
  ['xlsx-add-sheet-v1','../xlsx/appendSheet'],['xlsx-copy-sheet-v1','../xlsx/copySheet'],
  ['xlsx-rename-sheet-v1','../xlsx/renameSheet'],['xlsx-move-sheet-v1','../xlsx/moveSheet'],

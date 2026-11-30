@@ -18,6 +18,9 @@ const unsupportedPosition = /(?<![\p{L}\p{N}_])(?:перед|між|після|�
 const otherWorkbook = /(?:інш(?:у|ій|ої)|нов(?:у|ій|ої)|друг(?:ую|ой)|нов(?:ую|ой))\s+(?:книг[ауие]|книзі)|(?:інш(?:ому|ий)|друг(?:ом|ой))\s+файл|(?:another|different|new)\s+(?:workbook|spreadsheet|file)|(?:innego|nowego|innym|nowym)\s+skoroszy/iu;
 // A filename introduced as the destination describes a second workbook.
 const workbookDestination = /^\s+(?:to|into|do|до|[ву](?!\s+(?:файлі|книзі|файле|книге)\s))\s+(?:(?:файл|книгу|the file|the workbook|pliku)\s+)?(?:«[^»]+\.xlsx»|"[^"]+\.xlsx"|[\p{L}\p{N}_().-]+\.xlsx)(?=$|[\s,.!?])/iu;
+const insertCommand = /(?<![\p{L}\p{N}_])(?:встав(?:те|ь|ьте)?|insert|wstaw)\s+(?:(-?\d+(?:[.,]\d+)?|один|два|три|one|two|three|a|an|jeden|dwa|trzy)\s+)?(?:(?:порожн(?:ій|і|іх)|пуст(?:ой|ых|ые)|blank|empty|пустий|пусті|pusty|puste)\s+)?(?:рядок|рядки|рядків|строк[уиа]?|строк|rows?|wiersz(?:e|y)?)(?![\p{L}\p{N}_])/iu;
+const sheetLocation = /(?<![\p{L}\p{N}_])(?:на\s+(?:аркуші|листі|листе|arkuszu)|(?:on|in)\s+(?:the\s+)?(?:sheet|worksheet|tab)|w\s+arkuszu|na\s+arkuszu)\s+/iu;
+const beforeRow = /^\s+(?:(?:перед|над)\s+(?:рядком|строкой)|(?:before|above)\s+row|przed\s+wierszem)\s+(\d+)(?![\p{L}\p{N}_]|\.\d)/iu;
 const separator = /^\s+(?:на|в|у|to|as|na)\s+/iu;
 const extraEdit = /(?:^|\s)(?:зміни|заміни|видали|перейменуй|заповни|додай|измени|измените|удали|добавь|change|delete|remove|rename|fill|set|insert|replace|add|zmień|usuń)\s/iu;
 const returnVerb = /(?<![\p{L}\p{N}_])(?:поверни|поверніть|збережи|верни|верните|сохрани|return|save|zwróć|zapisz)\s/iu;
@@ -31,6 +34,32 @@ function readTitle(tail) {
   if (!hit) return {rest:tail};
   const value = hit[5] === undefined ? hit.slice(1).find(v=>v!==undefined) : hit[5].replace(/''/g,"'");
   return {value,rest:tail.slice(hit[0].length)};
+}
+function matchInsert(message,action) {
+  let prefix=message.slice(0,action.index), tail=message.slice(action.index+action[0].length);
+  if (!isInstruction(prefix)) return {ignored:true};
+  const position=beforeRow.exec(tail);
+  if (position) tail=tail.slice(position[0].length);
+  const leading=sheetLocation.exec(prefix), trailing=sheetLocation.exec(tail);
+  let sheetName, error;
+  if (leading) {
+    const title=readTitle(prefix.slice(leading.index+leading[0].length));
+    if (!/^[\s,]*$/u.test(title.rest) || trailing) error='XLSX_INSERT_SCOPE';
+    prefix=prefix.slice(0,leading.index);
+    sheetName=title.value;
+  } else if (trailing && !tail.slice(0,trailing.index).trim()) {
+    const title=readTitle(tail.slice(trailing.index+trailing[0].length));
+    tail=title.rest;
+    sheetName=title.value;
+  }
+  const numbers={один:1,два:2,три:3,one:1,two:2,three:3,a:1,an:1,jeden:1,dwa:2,trzy:3};
+  if (!isInstruction(prefix)) return {ignored:true};
+  const suffix=tail.replace(inWorkbook,'').trim();
+  const raw=(action[1]||'1').toLowerCase();
+  const count=numbers[raw]??Number(raw), row=Number(position?.[1]);
+  if (!validSheetName(sheetName) || !require('./rowReferences').validPosition(row,count)) error='XLSX_INSERT_POSITION';
+  else if (extraEdit.test(prefix) || otherWorkbook.test(prefix) || !copyRequest.test(suffix) && !/^[.!?]*$/u.test(suffix)) error='XLSX_INSERT_SCOPE';
+  return {action,plan:{operation:'insert_rows',sheetName,beforeRow:row,count},sourceText:prefix+' '+tail.split(returnVerb,1)[0],error};
 }
 function matchMove(message,action) {
   const prefix=message.slice(0,action.index);
@@ -76,7 +105,9 @@ function match(message) {
   const rename = renameCommand.exec(message);
   const duplicate = duplicateCommand.exec(message);
   const move = moveCommand.exec(message);
-  const first = [action,rename,duplicate,move].filter(Boolean).sort((a,b)=>a.index-b.index)[0];
+  const insert = insertCommand.exec(message);
+  const first = [action,rename,duplicate,move,insert].filter(Boolean).sort((a,b)=>a.index-b.index)[0];
+  if (insert && first===insert) return matchInsert(message,insert);
   if (move && first===move) return matchMove(message,move);
   if (duplicate && first===duplicate) return matchNamedEdit(message,duplicate,'copy_sheet');
   if (rename && first===rename) return matchNamedEdit(message,rename,'rename_sheet');

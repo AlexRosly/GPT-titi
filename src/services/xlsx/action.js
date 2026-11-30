@@ -17,6 +17,10 @@ async function run({turn,token,model,call,available,signal,completionAllowed}){
   if(structure){
    args.sheetName=turn.xlsxEditPlan.sheetName;
    if(turn.xlsxEditPlan.fromSheet!==undefined)args.fromSheet=turn.xlsxEditPlan.fromSheet;
+   if(turn.xlsxEditPlan.operation==='insert_rows'){
+    args.beforeRow=turn.xlsxEditPlan.beforeRow;
+    args.count=turn.xlsxEditPlan.count;
+   }
    if(turn.xlsxEditPlan.operation==='move_sheet'){
     args.position=turn.xlsxEditPlan.position;
     if(turn.xlsxEditPlan.relativeTo!==undefined)args.relativeTo=turn.xlsxEditPlan.relativeTo;

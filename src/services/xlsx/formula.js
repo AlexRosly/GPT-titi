@@ -16,9 +16,10 @@ const reference = /^(?:(('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!))?(\$?)([A-Z]{
 // These functions have explicit inputs. Their references can be indexed even
 // though this numeric evaluator cannot produce their results.
 const staticFunctions = new Set(['ABS','AVERAGE','MIN','MAX','COUNT','COUNTA','PRODUCT','IF','IFERROR','COUNTIF','COUNTIFS','MATCH']);
-function parse(input, dc = 0, dr = 0, dependenciesOnly = false) {
+function parse(input, dc = 0, dr = 0, dependenciesOnly = false, visitReference) {
   if (typeof input !== 'string' || input.length > 1024) invalid();
   const source = input.trim().replace(/^=/, '');
+  const offset = visitReference ? input.indexOf(source) : 0;
   let pos = 0, count = 0, depth = 0, expression = '', calculable = true;
   function skip() { while (source[pos] === ' ') pos++; }
   function take(s) {
@@ -26,7 +27,7 @@ function parse(input, dc = 0, dr = 0, dependenciesOnly = false) {
     if (!source.startsWith(s, pos)) return false;
     pos += s.length; expression += s; return true;
   }
-  function ref() {
+  function ref(inheritedSheet) {
     skip();
     const match = reference.exec(source.slice(pos));
     if (!match) invalid();
@@ -35,6 +36,8 @@ function parse(input, dc = 0, dr = 0, dependenciesOnly = false) {
     const r = Number(digits) + (fixedRow ? 0 : dr);
     if (c < 1 || c > 16384 || r < 1 || r > 1048576) throw fail('XLSX_FORMULA_REFERENCE');
     const sheet = quoted?.startsWith("'") ? quoted.slice(1,-1).replace(/''/g,"'") : quoted;
+    if (visitReference) visitReference(sheet ?? inheritedSheet, r,
+      offset + pos + match[0].length - digits.length, digits.length);
     expression += (prefix || '') + fixedCol + colName(c) + fixedRow + r;
     pos += match[0].length;
     return {kind:'ref', sheet, c, r};
@@ -69,7 +72,7 @@ function parse(input, dc = 0, dr = 0, dependenciesOnly = false) {
       } else {
         node = ref();
         if (take(':')) {
-          const end = ref();
+          const end = ref(node.sheet);
           if (end.sheet && end.sheet !== node.sheet) invalid();
           node = {kind:'range', from:node, to:end};
         }

@@ -33,7 +33,9 @@ function chooseSource(message, attached, prior) {
   const sourceText = structure ? normalize(structure.sourceText) : text.slice(0, action.index + action[0].length) + rest.split(outputClause, 1)[0];
   const mentionsFilename = /\.xlsx(?![\p{L}\p{N}_])/u.test(sourceText);
   const attachmentContext = latestAttachments.length && latestAttachments.every(isWorkbook) && (attached.length || copy.test(text) || structure);
-  if (!['rename_sheet','copy_sheet','move_sheet'].includes(structure?.plan.operation) && !mentionsFilename && !workbook.test(text) && !attachmentContext) return null;
+  const sheetInstruction=['rename_sheet','copy_sheet','move_sheet'].includes(structure?.plan.operation) ||
+    structure?.plan.operation==='insert_rows' && Boolean(structure.plan.sheetName);
+  if (!sheetInstruction && !mentionsFilename && !workbook.test(text) && !attachmentContext) return null;
   // A new attachment takes precedence. An explicit older basename can select an earlier turn.
   const named = group => group.filter(f => {
     const name = normalize(f.originalName);
@@ -107,7 +109,15 @@ function unverified(turn, reason = 'XLSX_COPY_UNVERIFIED') {
     XLSX_MOVE_DEPENDENCY:'У книзі є формула, результат якої може залежати від порядку вкладок. Редактор не зміг перевірити її результат після переміщення.',
     XLSX_WORKBOOK_PROTECTED:'Структуру книги захищено або ввімкнено журнал змін. Для переміщення потрібна книга з доступною зміною структури.',
   };
-  const text = reason === 'USER_CANCELLED' ? 'Редагування книги зупинено.' : turn.xlsxEditPlan?.operation === 'move_sheet'
+  const insertMessages = {
+    XLSX_SHEET_NOT_FOUND:'У книзі немає аркуша з указаною назвою.',
+    XLSX_INSERT_OVERFLOW:'Після вставлення дані або посилання вийшли б за останній рядок Excel.',
+    XLSX_INSERT_DEPENDENCY:'Книга містить формулу або пов’язаний об’єкт, для якого редактор поки не може перевірити вставлення рядків.',
+    XLSX_WORKBOOK_PROTECTED:'Структуру книги або потрібний аркуш захищено від редагування.',
+  };
+  const text = reason === 'USER_CANCELLED' ? 'Редагування книги зупинено.' : turn.xlsxEditPlan?.operation === 'insert_rows'
+    ? insertMessages[reason] || 'Редактор не підтвердив вставлення рядків і перерахунок книги. Оновлену копію не видано.'
+    : turn.xlsxEditPlan?.operation === 'move_sheet'
     ? moveMessages[reason] || structureMessages[reason] || 'Редактор не підтвердив запитаний порядок аркушів. Оновлену книгу не видано.'
     : turn.xlsxEditPlan?.operation === 'copy_sheet'
     ? copyMessages[reason] || structureMessages[reason] || 'Редактор не підтвердив створення копії аркуша. Оновлену книгу не видано.'
@@ -120,6 +130,10 @@ function unverified(turn, reason = 'XLSX_COPY_UNVERIFIED') {
 }
 
 function matchesStructure(plan, report) {
+  if (plan?.operation==='insert_rows') return report?.operation===plan.operation && report.sheetName===plan.sheetName &&
+    require('./rowReferences').validPosition(plan.beforeRow,plan.count) && report.beforeRow===plan.beforeRow &&
+    report.insertedRows===plan.count && report.checkedSheets===1 && report.changed===1 &&
+    report.rowMappingVerified===true && Number.isSafeInteger(report.verifiedFormulas) && report.verifiedFormulas>=0;
   if (plan?.operation==='move_sheet') {
     if (report?.operation!==plan.operation || report.sheetName!==plan.sheetName || report.position!==plan.position ||
         report.relativeTo!==plan.relativeTo || report.checkedSheets!==1 || report.originalSheetsByteIdentical!==true) return false;

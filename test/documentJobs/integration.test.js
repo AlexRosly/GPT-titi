@@ -474,6 +474,47 @@ for (const apiMode of ['chat_completions','responses']) {
     assert.equal(await File.countDocuments({user:user.id,originalName:'collision.xlsx'}),0);
     assert.equal(await models.ChatBillingLedger.countDocuments({turnId:collision}),1);
 
+    editTool = 'copy_xlsx_sheet';
+    const copyChat = useAttachment ? renameChat : await models.ChatConversation.create({user:user.id,modelId});
+    const inputFiles = useAttachment ? [] : [{fileId:renamed.file.id,storage:'private'}];
+    const copyRequest = 'Скопіюй аркуш «Витрати листопада» під назвою «Копія листопада» у кінець книги й поверни оновлену копію.';
+    function copySteps(input,filename) {
+      expectedSource = input.file.id;
+      steps.push({name:'inspect_xlsx',firstInspection:true,args:{fileId:expectedSource,sheet:null,range:null,where:null,offset:0}},
+        {name:editTool,args:{fileId:expectedSource,sourceChecksum:input.file.checksum,filename}});
+    }
+    copySteps(renamed,'copied.xlsx');
+    const copyId = await send(copyRequest,undefined,inputFiles,copyChat);
+    const copiedTurn = await models.ChatTurn.findOne({turnId:copyId});
+    assert.deepEqual(copiedTurn.xlsxEditPlan,{sourceFileId:renamed.file.id,sourceChecksum:renamed.file.checksum,
+      operation:'copy_sheet',fromSheet:'Витрати листопада',sheetName:'Копія листопада'});
+    assert.equal((await Job.findOne({turn:copiedTurn._id})).adapter,'xlsx-copy-sheet-v1');
+    await queue.runOnce();
+    await worker.recoverExpired();
+    await worker.recoverExpired();
+    const copied = await attachment(copyId);
+    assert.equal(copied.file.documentEdit.sourceFileId,renamed.file.id);
+    assert.equal(copied.file.documentEdit.copyVerified,true);
+    assert.equal(copied.file.documentEdit.copiedSheets,1);
+    const copiedBook = new (require('exceljs').Workbook)();
+    await copiedBook.xlsx.load(copied.buffer);
+    assert.deepEqual(copiedBook.worksheets.map(s=>s.name),['Витрати листопада','Підсумок','Контроль','Копія листопада']);
+    const cloned = copiedBook.getWorksheet('Копія листопада');
+    assert.deepEqual(cloned.getCell('D2').value,{formula:'ROUND(B2*C2,2)',result:20.5});
+    assert.deepEqual(cloned.getCell('D3').value,{formula:'ROUND(B3*C3,2)',result:13.5});
+    assert.equal(cloned.getCell('D2').numFmt,'0.00');
+    assert.deepEqual(copiedBook.getWorksheet('Підсумок').getCell('B2').value,actual.getWorksheet('Підсумок').getCell('B2').value);
+    assert.deepEqual((await store.read(user.id,renamed.file.id)).buffer,renamed.buffer);
+    copySteps(copied,'duplicate-copy.xlsx');
+    const repeatedId = await send(copyRequest,undefined,[],copyChat);
+    await queue.runOnce();
+    await worker.recoverExpired();
+    const repeatedTurn = await models.ChatTurn.findOne({turnId:repeatedId});
+    const repeatedReply = await models.ChatMessage.findById(repeatedTurn.assistantMessage);
+    assert.equal(repeatedReply.attachments.length,0);
+    assert.equal(repeatedReply.computation.reason,'XLSX_SHEET_EXISTS');
+    assert.equal(await File.countDocuments({user:user.id,originalName:'duplicate-copy.xlsx'}),0);
+    assert.equal(await models.ChatBillingLedger.countDocuments({turnId:repeatedId}),1);
     assert.equal(steps.length,0);
   });
 }

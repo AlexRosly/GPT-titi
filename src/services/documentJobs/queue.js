@@ -75,7 +75,7 @@ async function publish(job,token,keys,output,errorCode=null){
    if(!output?.report?.structuralChecksPassed||output.report.sourceChecksum!==job.sourceChecksum||output.report.matched!==format.expected(job.plan)||output.report.changed!==saved.changed||output.report.matched!==saved.matched||
     format.processed(output.report)!==saved.total||output.report.chunks!==saved.chunks||adapters.get(job.adapter).hash(Buffer.from(output.buffer))!==output.report.resultChecksum)throw fail(format.verificationFailed);
    const structure=require('../xlsx/policy').structureFor(current.xlsxEditPlan);
-   if (structure || job.adapter==='xlsx-add-sheet-v1' || job.adapter==='xlsx-rename-sheet-v1') {
+   if (structure || ['xlsx-add-sheet-v1','xlsx-rename-sheet-v1','xlsx-copy-sheet-v1'].includes(job.adapter)) {
     if (structure?.adapter!==job.adapter || current.xlsxEditPlan.sourceFileId!==String(job.sourceFile) ||
         current.xlsxEditPlan.sourceChecksum!==job.sourceChecksum || current.xlsxEditPlan.sheetName!==job.plan.sheetName ||
         current.xlsxEditPlan.fromSheet!==job.plan.fromSheet || !require('../xlsx/sourceCopy').matchesStructure(current.xlsxEditPlan,output.report))

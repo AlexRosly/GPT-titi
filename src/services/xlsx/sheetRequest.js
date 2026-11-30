@@ -9,6 +9,12 @@ const inWorkbook = /^\s+(?:у|в|до|in|to|w)\s+(?:(?:файлі|файл|кн�
 const copyRequest = /^(?:[\s,.!?—-]*(?:(?:і|й|та|и|and|i)\s+)?(?:поверни|поверніть|збережи|верни|верните|сохрани|return|save|zwróć|zapisz)\s+(?:(?:мені|мне|the|a|an|updated|edited|оновлену|оновлений|обновлённую|обновленную|нову|новый|excel|xlsx|zaktualizowaną)\s+)*(?:копію|копию|книгу|файл|copy|workbook|file|kopię)(?:\s+xlsx)?(?:\s+(?:as|named|під назвою|з назвою|как|jako)\s+(?:«[^»]+\.xlsx»|"[^"]+\.xlsx"|[\p{L}\p{N}_().-]+\.xlsx))?[\s.!?]*)?$/iu;
 
 const renameCommand = /(?<![\p{L}\p{N}_])(?:перейменуй(?:те)?\s+(?:аркуш|лист)|змін(?:и|іть)\s+назву\s+аркуша|переименуй(?:те)?\s+лист|rename\s+(?:the\s+)?(?:worksheet|sheet|tab)|change\s+the\s+name\s+of\s+(?:the\s+)?(?:worksheet|sheet|tab)|zmień\s+nazwę\s+arkusza)(?![\p{L}\p{N}_])\s*/iu;
+const duplicateCommand = /(?<![\p{L}\p{N}_])(?:скопіюй(?:те)?\s+(?:аркуш|лист)|продублюй(?:те)?\s+(?:аркуш|лист)|(?:створи|створіть)\s+копію\s+аркуша|скопируй(?:те)?\s+лист|(?:copy|duplicate)\s+(?:the\s+)?(?:entire\s+)?(?:worksheet|sheet|tab)|(?:zduplikuj|skopiuj)\s+arkusz)(?![\p{L}\p{N}_])\s*/iu;
+const copyAs = /^\s+(?:під\s+назвою|з\s+назвою|як|с\s+названием|под\s+названием|как|as|to|named|jako|pod\s+nazwą)\s+/iu;
+const unsupportedPosition = /(?<![\p{L}\p{N}_])(?:перед|між|після|на початк[уи]|спочатку|после|между|в начал[ое]|before|between|after|at the beginning|at the start|przed|pomiędzy)(?=\s|$)/iu;
+const otherWorkbook = /(?:інш(?:у|ій|ої)|нов(?:у|ій|ої)|друг(?:ую|ой)|нов(?:ую|ой))\s+(?:книг[ауие]|книзі)|(?:інш(?:ому|ий)|друг(?:ом|ой))\s+файл|(?:another|different|new)\s+(?:workbook|spreadsheet|file)|(?:innego|nowego|innym|nowym)\s+skoroszy/iu;
+// A filename introduced as the destination describes a second workbook.
+const workbookDestination = /^\s+(?:to|into|do|до|[ву](?!\s+(?:файлі|книзі|файле|книге)\s))\s+(?:(?:файл|книгу|the file|the workbook|pliku)\s+)?(?:«[^»]+\.xlsx»|"[^"]+\.xlsx"|[\p{L}\p{N}_().-]+\.xlsx)(?=$|[\s,.!?])/iu;
 const separator = /^\s+(?:на|в|у|to|as|na)\s+/iu;
 const extraEdit = /(?:^|\s)(?:зміни|заміни|видали|перейменуй|заповни|додай|измени|измените|удали|добавь|change|delete|remove|rename|fill|set|insert|replace|add|zmień|usuń)\s/iu;
 const returnVerb = /(?<![\p{L}\p{N}_])(?:поверни|поверніть|збережи|верни|верните|сохрани|return|save|zwróć|zapisz)\s/iu;
@@ -23,22 +29,29 @@ function readTitle(tail) {
   const value = hit[5] === undefined ? hit.slice(1).find(v=>v!==undefined) : hit[5].replace(/''/g,"'");
   return {value,rest:tail.slice(hit[0].length)};
 }
-function matchRename(message,action) {
+function matchNamedEdit(message,action,operation) {
   const prefix = message.slice(0,action.index);
   if (!isInstruction(prefix)) return {ignored:true};
   const old = readTitle(message.slice(action.index+action[0].length).trimStart());
-  const join = separator.exec(old.rest);
-  const next = join ? readTitle(old.rest.slice(join[0].length)) : {rest:old.rest};
-  const suffix = next.rest.replace(inWorkbook,'').replace(updateLinks,'').trim();
+  const copying = operation==='copy_sheet';
+  const rest = copying ? old.rest.replace(endPosition,'') : old.rest;
+  const join = (copying ? copyAs : separator).exec(rest);
+  const next = join ? readTitle(rest.slice(join[0].length)) : {rest:old.rest};
+  const remainder = next.rest.replace(inWorkbook,'');
+  const suffix = (copying ? remainder.replace(endPosition,'').replace(inWorkbook,'') : remainder.replace(updateLinks,'')).trim();
   let error;
-  if (!validSheetName(old.value) || !validSheetName(next.value)) error = 'XLSX_RENAME_NAMES_REQUIRED';
-  else if (extraEdit.test(prefix) || !copyRequest.test(suffix) && !/^[.!?]*$/.test(suffix)) error = 'XLSX_RENAME_SCOPE';
-  return {action,plan:{operation:'rename_sheet',fromSheet:old.value,sheetName:next.value},sourceText:prefix+' '+next.rest.split(returnVerb,1)[0],error};
+  if (!validSheetName(old.value) || !validSheetName(next.value)) error = copying ? 'XLSX_COPY_NAMES_REQUIRED' : 'XLSX_RENAME_NAMES_REQUIRED';
+  else if (extraEdit.test(prefix) || copying && (unsupportedPosition.test(prefix) || otherWorkbook.test(prefix) || workbookDestination.test(next.rest.replace(endPosition,''))) || !copyRequest.test(suffix) && !/^[.!?]*$/.test(suffix))
+    error = copying ? 'XLSX_COPY_SCOPE' : 'XLSX_RENAME_SCOPE';
+  return {action,plan:{operation,fromSheet:old.value,sheetName:next.value},sourceText:prefix+' '+next.rest.split(returnVerb,1)[0],error};
 }
 function match(message) {
   const action = appendCommand.exec(message);
   const rename = renameCommand.exec(message);
-  if (rename && (!action || rename.index<action.index)) return matchRename(message,rename);
+  const duplicate = duplicateCommand.exec(message);
+  const first = [action,rename,duplicate].filter(Boolean).sort((a,b)=>a.index-b.index)[0];
+  if (duplicate && first===duplicate) return matchNamedEdit(message,duplicate,'copy_sheet');
+  if (rename && first===rename) return matchNamedEdit(message,rename,'rename_sheet');
   if (!action) return null;
   const prefix = message.slice(0,action.index);
   if (!isInstruction(prefix)) return {ignored:true};
@@ -51,7 +64,7 @@ function match(message) {
     if (!copyRequest.test(suffix) && !/^[.!?]*$/.test(suffix)) error = 'XLSX_APPEND_SCOPE';
   }
   // Before/after another tab or an additional data operation needs a different editing plan.
-  if (/(?<![\p{L}\p{N}_])(?:перед|між|після|на початк[уи]|спочатку|после|между|в начал[ое]|before|between|after|at the beginning|at the start|przed|pomiędzy)(?=\s|$)/iu.test(prefix)) error = 'XLSX_APPEND_SCOPE';
+  if (unsupportedPosition.test(prefix)) error = 'XLSX_APPEND_SCOPE';
   if (extraEdit.test(prefix)) error = 'XLSX_APPEND_SCOPE';
   // A quoted sheet name can itself contain “.xlsx”; only source mentions outside that title count.
   const sourceText = prefix + ' ' + afterTitle.split(returnVerb,1)[0];

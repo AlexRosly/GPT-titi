@@ -33,7 +33,7 @@ function chooseSource(message, attached, prior) {
   const sourceText = structure ? normalize(structure.sourceText) : text.slice(0, action.index + action[0].length) + rest.split(outputClause, 1)[0];
   const mentionsFilename = /\.xlsx(?![\p{L}\p{N}_])/u.test(sourceText);
   const attachmentContext = latestAttachments.length && latestAttachments.every(isWorkbook) && (attached.length || copy.test(text) || structure);
-  if (structure?.plan.operation!=='rename_sheet' && !mentionsFilename && !workbook.test(text) && !attachmentContext) return null;
+  if (!['rename_sheet','copy_sheet'].includes(structure?.plan.operation) && !mentionsFilename && !workbook.test(text) && !attachmentContext) return null;
   // A new attachment takes precedence. An explicit older basename can select an earlier turn.
   const named = group => group.filter(f => {
     const name = normalize(f.originalName);
@@ -95,7 +95,14 @@ function unverified(turn, reason = 'XLSX_COPY_UNVERIFIED') {
     XLSX_RENAME_DEPENDENCY:'У книзі є залежність від назви аркуша, яку редактор не може перевірити після перейменування.',
     XLSX_WORKBOOK_PROTECTED:'Структура книги захищена або в ній ведеться журнал змін. Для перейменування потрібна книга з доступною зміною структури.',
   };
-  const text = reason === 'USER_CANCELLED' ? 'Редагування книги зупинено.' : turn.xlsxEditPlan?.operation === 'rename_sheet'
+  const copyMessages = {
+    XLSX_SHEET_NOT_FOUND:'У книзі не знайдено аркуша, з якого потрібно зробити копію.',
+    XLSX_COPY_RELATED:'Аркуш містить пов’язаний об’єкт, який редактор поки не може відтворити в окремій копії.',
+    XLSX_COPY_DEPENDENCY:'Редактор не зміг перевірити залежності формул після створення копії аркуша.',
+  };
+  const text = reason === 'USER_CANCELLED' ? 'Редагування книги зупинено.' : turn.xlsxEditPlan?.operation === 'copy_sheet'
+    ? copyMessages[reason] || structureMessages[reason] || 'Редактор не підтвердив створення копії аркуша. Оновлену книгу не видано.'
+    : turn.xlsxEditPlan?.operation === 'rename_sheet'
     ? renameMessages[reason] || structureMessages[reason] || 'Редактор не підтвердив перейменування аркуша. Копію не видано.'
     : turn.xlsxEditPlan?.operation === 'append_sheet'
     ? structureMessages[reason] || 'Редактор не підтвердив додавання порожнього аркуша. Копію не видано.' :
@@ -106,6 +113,8 @@ function unverified(turn, reason = 'XLSX_COPY_UNVERIFIED') {
 function matchesStructure(plan, report) {
   if (plan?.operation==='append_sheet') return report?.operation===plan.operation && report.sheetName===plan.sheetName &&
     report.addedSheets===1 && report.originalSheetsByteIdentical===true;
+  if (plan?.operation==='copy_sheet') return report?.operation===plan.operation && report.sheetName===plan.sheetName &&
+    report.fromSheet===plan.fromSheet && report.copiedSheets===1 && report.originalSheetsByteIdentical===true && report.copyVerified===true;
   if (plan?.operation==='rename_sheet') return report?.operation===plan.operation && report.sheetName===plan.sheetName &&
     report.fromSheet===plan.fromSheet && report.renamedSheets===1 && report.cellCachesPreserved===true;
   return !report?.operation;

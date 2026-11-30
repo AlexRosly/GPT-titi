@@ -14,6 +14,11 @@ function excelSummary(r) {
   const pending = addresses(calculation.unverifiedSample);
   return changed + skipped + verified + ` Cleared cached results for ${calculation.unverifiedCount} formulas requiring native calculation, including ${pending}. Open the copy in Excel, run a full recalculation and save it to refresh these results.`;
 }
+const sheetSummaries = new Map([
+  ['xlsx-add-sheet-v1',{count:'addedSheets',text:r=>'Додано порожній аркуш «'+r.sheetName+'» у кінець книги. Аркушів у копії — '+r.sheetCount+'.'}],
+  ['xlsx-rename-sheet-v1',{count:'renamedSheets',text:r=>'Аркуш «'+r.previousName+'» перейменовано на «'+r.sheetName+'». Формул у клітинках з оновленим посиланням — '+r.updatedCellFormulas+'.'}],
+  ['xlsx-copy-sheet-v1',{count:'copiedSheets',text:r=>'Аркуш «'+r.sourceSheet+'» скопійовано в кінець книги під назвою «'+r.sheetName+'». Аркушів у копії — '+r.sheetCount+'.'}],
+]);
 function get(name) {
   if(name==='docx-text-v1'){
     const engine=require('../docxBatch/engine');
@@ -23,12 +28,11 @@ function get(name) {
       summary:r=>'Edited DOCX attached. Checked '+r.processedParagraphs+' body paragraphs and replaced '+r.changed+' matching paragraphs. Structural checks passed.',
       run:(buffer,action,plan,options)=>require('./process').run(buffer,action,plan,{...options,adapter:name})};
   }
-  if(name==='xlsx-add-sheet-v1' || name==='xlsx-rename-sheet-v1'){
-    const rename=name==='xlsx-rename-sheet-v1';
+  const summary=sheetSummaries.get(name);
+  if(summary){
     return {limits:require('../xlsx/policy').limits,unitsPerChunk:1,hash:require('../xlsx/engine').hash,extension:'xlsx',
       sourceChanged:'XLSX_SOURCE_CHANGED',verificationFailed:'XLSX_VERIFICATION_FAILED',
-      total:()=>1,expected:()=>1,processed:r=>rename?r.renamedSheets:r.addedSheets,
-      summary:r=>rename ? 'Аркуш «'+r.previousName+'» перейменовано на «'+r.sheetName+'». Формул у клітинках з оновленим посиланням — '+r.updatedCellFormulas+'.' : `Додано порожній аркуш «${r.sheetName}» у кінець книги. Аркушів у копії — ${r.sheetCount}.`,
+      total:()=>1,expected:()=>1,processed:r=>r[summary.count],summary:summary.text,
       run:(buffer,action,plan,options)=>require('./process').run(buffer,action,plan,{...options,adapter:name})};
   }
   if(name!=='xlsx-v1')throw fail('DOCUMENT_ADAPTER_UNSUPPORTED');

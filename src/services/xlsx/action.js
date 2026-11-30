@@ -16,7 +16,7 @@ async function run({turn,token,model,call,available,signal,completionAllowed}){
   if(args.filename.normalize('NFC').toLowerCase()===file.originalName.normalize('NFC').toLowerCase())throw fail('XLSX_NEW_FILENAME_REQUIRED');
   if(structure){
    args.sheetName=turn.xlsxEditPlan.sheetName;
-   if(turn.xlsxEditPlan.operation==='rename_sheet')args.fromSheet=turn.xlsxEditPlan.fromSheet;
+   if(turn.xlsxEditPlan.fromSheet!==undefined)args.fromSheet=turn.xlsxEditPlan.fromSheet;
    signal?.throwIfAborted();
    return require('../documentJobs/queue').enqueue({turn,token,args,selection,adapter:structure.adapter});
   }

@@ -2,6 +2,7 @@ const {parentPort,workerData}=require('node:worker_threads');
 const batch=workerData.adapter==='docx-text-v1';
 const engine=batch?require('../docxBatch/engine'):
  workerData.adapter==='xlsx-add-sheet-v1'?require('../xlsx/appendSheet'):
+ workerData.adapter==='xlsx-copy-sheet-v1'?require('../xlsx/copySheet'):
  workerData.adapter==='xlsx-rename-sheet-v1'?require('../xlsx/renameSheet'):require('../xlsx/engine');
 let ack;
 parentPort.on('message',m=>{if(m.type==='ack'&&ack){const resolve=ack;ack=null;resolve();}});

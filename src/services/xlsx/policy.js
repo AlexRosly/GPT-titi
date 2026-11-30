@@ -23,6 +23,7 @@ function sheetTool(name,description) {
 }
 const structural = new Map([
  ['append_sheet',{adapter:'xlsx-add-sheet-v1',tool:sheetTool('append_xlsx_sheet','Append the requested blank worksheet to the end of a verified copy.')}],
+ ['copy_sheet',{adapter:'xlsx-copy-sheet-v1',tool:sheetTool('copy_xlsx_sheet','Duplicate the requested worksheet with its contents, formulas and formatting at the end of the same workbook.')}],
  ['rename_sheet',{adapter:'xlsx-rename-sheet-v1',tool:sheetTool('rename_xlsx_sheet','Rename the requested worksheet in a copy and update references to that worksheet.')}],
 ]);
 const structureFor = plan => structural.get(plan?.operation);

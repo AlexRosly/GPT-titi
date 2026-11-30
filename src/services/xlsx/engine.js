@@ -369,5 +369,6 @@ function removeCalcChain(parts){
   removed.add('/'+name);parts.delete(name);return true;
  });
  if(removed.size)removeElements(typesFile,n=>n.local==='Override'&&removed.has(attr(n,'PartName')));
+ return removed.size;
 }
-module.exports={parse,xmlOf,writeVerified,escape,encodeCellText,load,inspect,prepare,chunks,assemble,hash,cells,sheetData,selection};
+module.exports={parse,xmlOf,writeVerified,removeCalcChain,escape,encodeCellText,load,inspect,prepare,chunks,assemble,hash,cells,sheetData,selection};

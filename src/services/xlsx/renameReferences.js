@@ -47,7 +47,7 @@ function safeLiteralCall(name,tokens,open) {
   if (name==='HYPERLINK') return /^[a-z][a-z\d+.-]*:\/\//i.test(literal);
   return false;
 }
-function rewriter(oldName, newName, names) {
+function rewriter(oldName, newName, names, onRangeChange) {
   const oldKey = key(oldName), newKey = key(newName);
   const existing = new Set(names.map(key));
   function target(value) {
@@ -80,6 +80,7 @@ function rewriter(oldName, newName, names) {
       if (left !== null && existing.has(key(left)) && (existing.has(key(last)) || key(last)===newKey)) {
         const start = target(left), end = target(last);
         if (start!==left || end!==last) {
+          onRangeChange?.();
           tokens[i-2]=''; tokens[i-1]=''; tokens[i]=quote(start+':'+end);
         }
         continue;
@@ -87,9 +88,12 @@ function rewriter(oldName, newName, names) {
       const pieces = last.split(':');
       if (pieces.length>2) dependent();
       const typed = pieces.map(target);
-      if (typed.some((name,j)=>name!==pieces[j])) tokens[i]=quote(typed.join(':'));
+      if (typed.some((name,j)=>name!==pieces[j])) {
+        if (pieces.length>1) onRangeChange?.();
+        tokens[i]=quote(typed.join(':'));
+      }
     }
     return tokens.join('');
   };
 }
-module.exports = {rewriter};
+module.exports = {rewriter,lex};

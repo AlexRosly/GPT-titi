@@ -95,6 +95,8 @@ const CODES = {
   PDF_PROCESSING_BUSY: ["PDF processing is busy. Please try again shortly.", true],
   XLSX_COPY_NAMES_REQUIRED: ["Specify the source worksheet and the new Excel worksheet name. Put names with spaces in quotes.", false],
   XLSX_COPY_SCOPE: ["Request a copy of one worksheet at the end of the same workbook.", false],
+  XLSX_MOVE_POSITION: ["Specify the worksheet to move and its destination: first, last, before or after a named worksheet.", false],
+  XLSX_MOVE_SCOPE: ["Request one worksheet move within the same workbook. Give the sheet name and its destination.", false],
   XLSX_RENAME_NAMES_REQUIRED: ["Specify the current and new Excel worksheet names. Put names with spaces in quotes.", false],
   XLSX_RENAME_SCOPE: ["Request one worksheet rename and an updated copy. Other edits can be requested separately.", false],
   XLSX_APPEND_NAME_REQUIRED: ["Give the new worksheet a valid Excel name. Put multiword names in quotes.", false],

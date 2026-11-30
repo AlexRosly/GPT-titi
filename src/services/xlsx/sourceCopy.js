@@ -33,7 +33,7 @@ function chooseSource(message, attached, prior) {
   const sourceText = structure ? normalize(structure.sourceText) : text.slice(0, action.index + action[0].length) + rest.split(outputClause, 1)[0];
   const mentionsFilename = /\.xlsx(?![\p{L}\p{N}_])/u.test(sourceText);
   const attachmentContext = latestAttachments.length && latestAttachments.every(isWorkbook) && (attached.length || copy.test(text) || structure);
-  if (!['rename_sheet','copy_sheet'].includes(structure?.plan.operation) && !mentionsFilename && !workbook.test(text) && !attachmentContext) return null;
+  if (!['rename_sheet','copy_sheet','move_sheet'].includes(structure?.plan.operation) && !mentionsFilename && !workbook.test(text) && !attachmentContext) return null;
   // A new attachment takes precedence. An explicit older basename can select an earlier turn.
   const named = group => group.filter(f => {
     const name = normalize(f.originalName);
@@ -100,7 +100,16 @@ function unverified(turn, reason = 'XLSX_COPY_UNVERIFIED') {
     XLSX_COPY_RELATED:'Аркуш містить пов’язаний об’єкт, який редактор поки не може відтворити в окремій копії.',
     XLSX_COPY_DEPENDENCY:'Редактор не зміг перевірити залежності формул після створення копії аркуша.',
   };
-  const text = reason === 'USER_CANCELLED' ? 'Редагування книги зупинено.' : turn.xlsxEditPlan?.operation === 'copy_sheet'
+  const moveMessages = {
+    XLSX_SHEET_NOT_FOUND:'У книзі немає аркуша, який потрібно перемістити.',
+    XLSX_MOVE_ANCHOR_NOT_FOUND:'У книзі немає аркуша, відносно якого потрібно виконати переміщення.',
+    XLSX_MOVE_SAME_SHEET:'Для позиції «перед» або «після» вкажіть інший аркуш книги.',
+    XLSX_MOVE_DEPENDENCY:'У книзі є формула, результат якої може залежати від порядку вкладок. Редактор не зміг перевірити її результат після переміщення.',
+    XLSX_WORKBOOK_PROTECTED:'Структуру книги захищено або ввімкнено журнал змін. Для переміщення потрібна книга з доступною зміною структури.',
+  };
+  const text = reason === 'USER_CANCELLED' ? 'Редагування книги зупинено.' : turn.xlsxEditPlan?.operation === 'move_sheet'
+    ? moveMessages[reason] || structureMessages[reason] || 'Редактор не підтвердив запитаний порядок аркушів. Оновлену книгу не видано.'
+    : turn.xlsxEditPlan?.operation === 'copy_sheet'
     ? copyMessages[reason] || structureMessages[reason] || 'Редактор не підтвердив створення копії аркуша. Оновлену книгу не видано.'
     : turn.xlsxEditPlan?.operation === 'rename_sheet'
     ? renameMessages[reason] || structureMessages[reason] || 'Редактор не підтвердив перейменування аркуша. Копію не видано.'
@@ -111,6 +120,18 @@ function unverified(turn, reason = 'XLSX_COPY_UNVERIFIED') {
 }
 
 function matchesStructure(plan, report) {
+  if (plan?.operation==='move_sheet') {
+    if (report?.operation!==plan.operation || report.sheetName!==plan.sheetName || report.position!==plan.position ||
+        report.relativeTo!==plan.relativeTo || report.checkedSheets!==1 || report.originalSheetsByteIdentical!==true) return false;
+    const {newPosition,previousPosition,anchorPosition,sheetCount}=report;
+    const inBook=n=>Number.isInteger(n) && n>=1 && n<=sheetCount;
+    if (!Number.isInteger(sheetCount) || !inBook(newPosition) || !inBook(previousPosition) ||
+        report.movedSheets!==Number(newPosition!==previousPosition) || report.changed!==report.movedSheets) return false;
+    if (plan.position==='first') return newPosition===1 && anchorPosition===undefined;
+    if (plan.position==='last') return newPosition===sheetCount && anchorPosition===undefined;
+    return inBook(anchorPosition) && (plan.position==='before' && newPosition===anchorPosition-1 ||
+      plan.position==='after' && newPosition===anchorPosition+1);
+  }
   if (plan?.operation==='append_sheet') return report?.operation===plan.operation && report.sheetName===plan.sheetName &&
     report.addedSheets===1 && report.originalSheetsByteIdentical===true;
   if (plan?.operation==='copy_sheet') return report?.operation===plan.operation && report.sheetName===plan.sheetName &&

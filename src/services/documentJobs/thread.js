@@ -1,9 +1,11 @@
 const {parentPort,workerData}=require('node:worker_threads');
 const batch=workerData.adapter==='docx-text-v1';
-const engine=batch?require('../docxBatch/engine'):
- workerData.adapter==='xlsx-add-sheet-v1'?require('../xlsx/appendSheet'):
- workerData.adapter==='xlsx-copy-sheet-v1'?require('../xlsx/copySheet'):
- workerData.adapter==='xlsx-rename-sheet-v1'?require('../xlsx/renameSheet'):require('../xlsx/engine');
+const engines=new Map([
+ ['docx-text-v1','../docxBatch/engine'],['xlsx-v1','../xlsx/engine'],
+ ['xlsx-add-sheet-v1','../xlsx/appendSheet'],['xlsx-copy-sheet-v1','../xlsx/copySheet'],
+ ['xlsx-rename-sheet-v1','../xlsx/renameSheet'],['xlsx-move-sheet-v1','../xlsx/moveSheet'],
+]);
+const engine=require(engines.get(workerData.adapter) || '../xlsx/engine');
 let ack;
 parentPort.on('message',m=>{if(m.type==='ack'&&ack){const resolve=ack;ack=null;resolve();}});
 (async()=>{

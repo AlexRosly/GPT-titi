@@ -22,6 +22,7 @@ function sheetTool(name,description) {
   parameters:object({fileId:str,sourceChecksum:str,filename:str})}};
 }
 const structural = new Map([
+ ['move_sheet',{adapter:'xlsx-move-sheet-v1',tool:sheetTool('move_xlsx_sheet','Move one existing worksheet to the requested position within the same workbook. The server binds its position and any reference worksheet from the request.')}],
  ['append_sheet',{adapter:'xlsx-add-sheet-v1',tool:sheetTool('append_xlsx_sheet','Append the requested blank worksheet to the end of a verified copy.')}],
  ['copy_sheet',{adapter:'xlsx-copy-sheet-v1',tool:sheetTool('copy_xlsx_sheet','Duplicate the requested worksheet with its contents, formulas and formatting at the end of the same workbook.')}],
  ['rename_sheet',{adapter:'xlsx-rename-sheet-v1',tool:sheetTool('rename_xlsx_sheet','Rename the requested worksheet in a copy and update references to that worksheet.')}],

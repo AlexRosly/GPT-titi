@@ -11,6 +11,9 @@ const copyRequest = /^(?:[\s,.!?—-]*(?:(?:і|й|та|и|and|i)\s+)?(?:пове
 const renameCommand = /(?<![\p{L}\p{N}_])(?:перейменуй(?:те)?\s+(?:аркуш|лист)|змін(?:и|іть)\s+назву\s+аркуша|переименуй(?:те)?\s+лист|rename\s+(?:the\s+)?(?:worksheet|sheet|tab)|change\s+the\s+name\s+of\s+(?:the\s+)?(?:worksheet|sheet|tab)|zmień\s+nazwę\s+arkusza)(?![\p{L}\p{N}_])\s*/iu;
 const duplicateCommand = /(?<![\p{L}\p{N}_])(?:скопіюй(?:те)?\s+(?:аркуш|лист)|продублюй(?:те)?\s+(?:аркуш|лист)|(?:створи|створіть)\s+копію\s+аркуша|скопируй(?:те)?\s+лист|(?:copy|duplicate)\s+(?:the\s+)?(?:entire\s+)?(?:worksheet|sheet|tab)|(?:zduplikuj|skopiuj)\s+arkusz)(?![\p{L}\p{N}_])\s*/iu;
 const copyAs = /^\s+(?:під\s+назвою|з\s+назвою|як|с\s+названием|под\s+названием|как|as|to|named|jako|pod\s+nazwą)\s+/iu;
+const moveCommand = /(?<![\p{L}\p{N}_])(?:перемісти|перемістіть|перенеси|перенесіть|перестав|переставте|перемести|переместите|перенесите|move|przenieś|przesuń)\s+(?:the\s+)?(?:аркуш|лист|вкладку|worksheet|sheet|tab|arkusz)(?![\p{L}\p{N}_])\s*/iu;
+const relativePosition = /^\s+(перед|після|после|before|after|przed|za|po)\s+(?:(?:the\s+)?(?:аркушем|аркуша|листом|листа|вкладкою|вкладки|вкладкой|worksheet|sheet|tab|arkuszem|arkuszu)\s+)?/iu;
+const startPosition = /^\s+(?:на початок|на перше місце|на начало|в начало|на первое место|(?:to |at )?the (?:beginning|start|front)(?: of)?|to (?:the )?first position|na początek)(?:\s+(?:цієї книги|книги|the workbook|the spreadsheet|skoroszytu))?(?=$|[\s,.!?])/iu;
 const unsupportedPosition = /(?<![\p{L}\p{N}_])(?:перед|між|після|на початк[уи]|спочатку|после|между|в начал[ое]|before|between|after|at the beginning|at the start|przed|pomiędzy)(?=\s|$)/iu;
 const otherWorkbook = /(?:інш(?:у|ій|ої)|нов(?:у|ій|ої)|друг(?:ую|ой)|нов(?:ую|ой))\s+(?:книг[ауие]|книзі)|(?:інш(?:ому|ий)|друг(?:ом|ой))\s+файл|(?:another|different|new)\s+(?:workbook|spreadsheet|file)|(?:innego|nowego|innym|nowym)\s+skoroszy/iu;
 // A filename introduced as the destination describes a second workbook.
@@ -28,6 +31,29 @@ function readTitle(tail) {
   if (!hit) return {rest:tail};
   const value = hit[5] === undefined ? hit.slice(1).find(v=>v!==undefined) : hit[5].replace(/''/g,"'");
   return {value,rest:tail.slice(hit[0].length)};
+}
+function matchMove(message,action) {
+  const prefix=message.slice(0,action.index);
+  if (!isInstruction(prefix)) return {ignored:true};
+  const source=readTitle(message.slice(action.index+action[0].length).trimStart());
+  let rest=source.rest, position, relativeTo, error;
+  const relative=relativePosition.exec(rest), start=startPosition.exec(rest), end=endPosition.exec(rest);
+  if (relative) {
+    position=/^(перед|before|przed)$/iu.test(relative[1])?'before':'after';
+    const anchor=readTitle(rest.slice(relative[0].length));
+    relativeTo=anchor.value;
+    rest=anchor.rest;
+    if (!validSheetName(relativeTo)) error='XLSX_MOVE_POSITION';
+  } else if (start || end) {
+    position=start?'first':'last';
+    rest=rest.slice((start||end)[0].length);
+  } else error='XLSX_MOVE_POSITION';
+  if (!validSheetName(source.value)) error='XLSX_MOVE_POSITION';
+  const suffix=rest.replace(inWorkbook,'').trim();
+  if (otherWorkbook.test(prefix) || otherWorkbook.test(rest.split(returnVerb,1)[0]) || workbookDestination.test(rest) || extraEdit.test(prefix) ||
+      !error && !copyRequest.test(suffix) && !/^[.!?]*$/.test(suffix)) error='XLSX_MOVE_SCOPE';
+  return {action,plan:{operation:'move_sheet',sheetName:source.value,position,...(relativeTo?{relativeTo}:{})},
+    sourceText:prefix+' '+rest.split(returnVerb,1)[0],error};
 }
 function matchNamedEdit(message,action,operation) {
   const prefix = message.slice(0,action.index);
@@ -49,7 +75,9 @@ function match(message) {
   const action = appendCommand.exec(message);
   const rename = renameCommand.exec(message);
   const duplicate = duplicateCommand.exec(message);
-  const first = [action,rename,duplicate].filter(Boolean).sort((a,b)=>a.index-b.index)[0];
+  const move = moveCommand.exec(message);
+  const first = [action,rename,duplicate,move].filter(Boolean).sort((a,b)=>a.index-b.index)[0];
+  if (move && first===move) return matchMove(message,move);
   if (duplicate && first===duplicate) return matchNamedEdit(message,duplicate,'copy_sheet');
   if (rename && first===rename) return matchNamedEdit(message,rename,'rename_sheet');
   if (!action) return null;

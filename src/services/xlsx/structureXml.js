@@ -66,7 +66,15 @@ function attribute(xml,start,end,name,value) {
   }
   throw fail('XLSX_STRUCTURE_METADATA');
 }
-function updateTitles(xml, names, sheetName, rename, copyTitle) {
+function reorderNodes(xml, nodes, order) {
+  return nodes.flatMap((node,i) => {
+    const old=order[i];
+    if (old===i) return [];
+    const source=nodes[old];
+    return [{start:node.start,end:node.end,value:xml.slice(source.start,source.end)}];
+  });
+}
+function updateTitles(xml, names, {sheetName,rename,copyTitle,order}) {
   const root = metadata(xml,props,'Properties');
   const headings = children(root,props,'HeadingPairs'), titles = children(root,props,'TitlesOfParts');
   if (!headings.length && !titles.length) return null;  // e.g. openpyxl stores only application metadata.
@@ -100,8 +108,9 @@ function updateTitles(xml, names, sheetName, rename, copyTitle) {
     }
     const group = groups[0];
     at = group.at;
-    if (!rename) edits.push({start:group.number.openEnd,end:group.number.closeStart,value:String(names.length+1)});
+    if (!rename && !order) edits.push({start:group.number.openEnd,end:group.number.closeStart,value:String(names.length+1)});
   } else if (entries.length !== names.length || !names.every((name,j)=>entries[j].text===name)) invalid();
+  if (order) return change(xml,reorderNodes(xml,entries.slice(at-names.length,at),order));
   if (rename) {
     const first = at - names.length;
     for (const [i,entry] of entries.entries()) {
@@ -120,18 +129,20 @@ function updateTitles(xml, names, sheetName, rename, copyTitle) {
   return change(xml,edits);
 }
 
-function updateAppProperties(parts,names,sheetName,rename,copyTitle) {
+function updateAppProperties(parts,names,action) {
   const packageRels=metadata(xmlOf(parts,'_rels/.rels'),rel,'Relationships');
+  const updated=new Set();
   for (const n of children(packageRels,rel,'Relationship')) {
     if (attr(n,'Type')!==docRel+'/extended-properties') continue;
     const appPath=path.normalize(attr(n,'Target').replace(/^\//,''));
-    const app=updateTitles(xmlOf(parts,appPath),names,sheetName,rename,copyTitle);
-    if (app) parts.set(appPath,app);
+    const app=updateTitles(xmlOf(parts,appPath),names,action);
+    if (app) { parts.set(appPath,app); updated.add(appPath); }
   }
+  return updated;
 }
 function checkProtection(parts,wb) {
   if (children(wb,main,'workbookProtection').some(n=>/^(1|true|on)$/i.test(attr(n,'lockStructure'))) ||
       [...parts.keys()].some(n=>/^xl\/revisions\//i.test(n))) throw fail('XLSX_WORKBOOK_PROTECTED');
 }
 
-module.exports = {main,rel,docRel,types,sheetType,key,childTag,metadata,children,one,attr,invalid,change,attribute,updateAppProperties,checkProtection};
+module.exports = {main,rel,docRel,types,sheetType,key,childTag,metadata,children,one,attr,invalid,change,attribute,reorderNodes,updateAppProperties,checkProtection};

@@ -45,7 +45,7 @@ async function assemble(book,args,selection,records) {
     const edited=rewritePart(engine.xmlOf(parts,part),settings,part===workbook ? [title] : []);
     if (edited) parts.set(part,edited);
   }
-  updateAppProperties(parts,names,newName,{index,reference});
+  updateAppProperties(parts,names,{sheetName:newName,rename:{index,reference}});
   const {buffer,verified}=await engine.writeVerified(parts);
   if (verified.sheets.length!==names.length || verified.sheets.some((s,i)=>s.name!==(i===index?newName:names[i]) || s.path!==book.sheets[i].path))
     throw fail('XLSX_VERIFICATION_FAILED');

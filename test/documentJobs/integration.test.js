@@ -478,12 +478,12 @@ for (const apiMode of ['chat_completions','responses']) {
     const copyChat = useAttachment ? renameChat : await models.ChatConversation.create({user:user.id,modelId});
     const inputFiles = useAttachment ? [] : [{fileId:renamed.file.id,storage:'private'}];
     const copyRequest = 'Скопіюй аркуш «Витрати листопада» під назвою «Копія листопада» у кінець книги й поверни оновлену копію.';
-    function copySteps(input,filename) {
+    function structuralSteps(input,filename) {
       expectedSource = input.file.id;
       steps.push({name:'inspect_xlsx',firstInspection:true,args:{fileId:expectedSource,sheet:null,range:null,where:null,offset:0}},
         {name:editTool,args:{fileId:expectedSource,sourceChecksum:input.file.checksum,filename}});
     }
-    copySteps(renamed,'copied.xlsx');
+    structuralSteps(renamed,'copied.xlsx');
     const copyId = await send(copyRequest,undefined,inputFiles,copyChat);
     const copiedTurn = await models.ChatTurn.findOne({turnId:copyId});
     assert.deepEqual(copiedTurn.xlsxEditPlan,{sourceFileId:renamed.file.id,sourceChecksum:renamed.file.checksum,
@@ -505,7 +505,7 @@ for (const apiMode of ['chat_completions','responses']) {
     assert.equal(cloned.getCell('D2').numFmt,'0.00');
     assert.deepEqual(copiedBook.getWorksheet('Підсумок').getCell('B2').value,actual.getWorksheet('Підсумок').getCell('B2').value);
     assert.deepEqual((await store.read(user.id,renamed.file.id)).buffer,renamed.buffer);
-    copySteps(copied,'duplicate-copy.xlsx');
+    structuralSteps(copied,'duplicate-copy.xlsx');
     const repeatedId = await send(copyRequest,undefined,[],copyChat);
     await queue.runOnce();
     await worker.recoverExpired();
@@ -515,6 +515,53 @@ for (const apiMode of ['chat_completions','responses']) {
     assert.equal(repeatedReply.computation.reason,'XLSX_SHEET_EXISTS');
     assert.equal(await File.countDocuments({user:user.id,originalName:'duplicate-copy.xlsx'}),0);
     assert.equal(await models.ChatBillingLedger.countDocuments({turnId:repeatedId}),1);
+
+    editTool='move_xlsx_sheet';
+    const moveChat=useAttachment ? await models.ChatConversation.create({user:user.id,modelId}) : copyChat;
+    const moveFiles=useAttachment ? [{fileId:copied.file.id,storage:'private'}] : [];
+    const moveRequest='Перемісти аркуш «Копія листопада» перед аркушем «Підсумок» і поверни файл під назвою GPTiti_move_test.xlsx.';
+    structuralSteps(copied,'moved.xlsx');
+    const moveId=await send(moveRequest,{filename:'GPTiti_move_test.xlsx'},moveFiles,moveChat);
+    const moveTurn=await models.ChatTurn.findOne({turnId:moveId});
+    const movePlan={sourceFileId:copied.file.id,sourceChecksum:copied.file.checksum,operation:'move_sheet',
+      sheetName:'Копія листопада',position:'before',relativeTo:'Підсумок'};
+    assert.deepEqual(moveTurn.xlsxEditPlan,movePlan);
+    const moveJob=await Job.findOne({turn:moveTurn._id});
+    assert.equal(moveJob.adapter,'xlsx-move-sheet-v1');
+    assert.equal(moveJob.plan.relativeTo,movePlan.relativeTo);
+    await queue.runOnce();
+    await worker.recoverExpired();
+    await worker.recoverExpired();
+    const moved=await attachment(moveId), sorted=engine.load(moved.buffer), previous=engine.load(copied.buffer);
+    assert.equal(moved.file.originalName,'GPTiti_move_test.xlsx');
+    assert.equal(moved.file.documentEdit.sourceFileId,copied.file.id);
+    assert.equal(moved.file.documentEdit.movedSheets,1);
+    assert.equal(moved.file.documentEdit.newPosition,2);
+    assert.deepEqual(sorted.sheets.map(s=>s.name),['Витрати листопада','Копія листопада','Підсумок','Контроль']);
+    for (const s of previous.sheets) assert.deepEqual(sorted.parts.get(s.path),previous.parts.get(s.path));
+    assert.deepEqual((await store.read(user.id,copied.file.id)).buffer,copied.buffer);
+    const afterMove=engine.inspect(sorted,{sheet:'Підсумок',range:'B2',where:null,offset:0}).items[0].cells[0];
+    assert.equal(afterMove.value,34);
+    assert.equal(afterMove.definition.expression,"SUM('Витрати листопада'!D2:D3)");
+    structuralSteps(moved,'already-moved.xlsx');
+    const sameId=await send('Перемісти аркуш «Копія листопада» перед аркушем «Підсумок» і поверни копію.',undefined,[],moveChat);
+    await queue.runOnce();
+    await worker.recoverExpired();
+    const same=await attachment(sameId);
+    assert.equal(same.file.documentEdit.movedSheets,0);
+    assert.equal(same.file.documentEdit.sourceFileId,moved.file.id);
+    const sameBook=engine.load(same.buffer);
+    assert.deepEqual(sameBook.parts,sorted.parts);
+    structuralSteps(same,'missing-reference.xlsx');
+    const missingId=await send('Перемісти аркуш «Копія листопада» перед аркушем «Архів» і поверни копію.',undefined,[],moveChat);
+    await queue.runOnce();
+    await worker.recoverExpired();
+    const missingTurn=await models.ChatTurn.findOne({turnId:missingId});
+    const missingReply=await models.ChatMessage.findById(missingTurn.assistantMessage);
+    assert.equal(missingReply.attachments.length,0);
+    assert.equal(missingReply.computation.reason,'XLSX_MOVE_ANCHOR_NOT_FOUND');
+    assert.equal(await File.countDocuments({user:user.id,originalName:'missing-reference.xlsx'}),0);
+    assert.equal(await models.ChatBillingLedger.countDocuments({turnId:missingId}),1);
     assert.equal(steps.length,0);
   });
 }

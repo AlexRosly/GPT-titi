@@ -139,11 +139,11 @@ async function assemble(book,args,selection,records) {
   related.write(settings,identityPatches);
   copyNames(parts,index,names.length,reference);
   updateStringCount(book,parts,strings);
-  updateAppProperties(parts,names,args.sheetName,undefined,text=>{
+  updateAppProperties(parts,names,{sheetName:args.sheetName,copyTitle:text=>{
     if (!text.includes('!')) return null;
     const updated=rename(text);
     return updated===text ? null : updated;
-  });
+  }});
   refreshCalculation(parts);
   const {buffer,verified}=await engine.writeVerified(parts);
   verifySheets(book,verified,args.sheetName,part);

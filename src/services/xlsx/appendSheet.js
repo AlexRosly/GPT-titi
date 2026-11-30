@@ -27,7 +27,7 @@ async function assemble(book,args,selection,records) {
       saved.xml !== blank || saved.hash !== hash(blank) || saved.matched !== 1 || saved.changed !== 1) throw fail('DOCUMENT_CHECKPOINT_INVALID');
   const {parts,part}=registerSheet(book,args.sheetName);
   parts.set(part,Buffer.from(saved.xml));
-  updateAppProperties(parts,book.sheets.map(s=>s.name),args.sheetName);
+  updateAppProperties(parts,book.sheets.map(s=>s.name),{sheetName:args.sheetName});
   const {buffer,verified}=await engine.writeVerified(parts);
   verifySheets(book,verified,args.sheetName,part);
   if (engine.sheetData(verified,args.sheetName).rows.length) throw fail('XLSX_VERIFICATION_FAILED');

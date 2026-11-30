@@ -64,4 +64,4 @@ function rewritePart(xml,settings,patches=[]) {
   });
   return patches.length ? change(xml,patches) : null;
 }
-module.exports = {rewritePart};
+module.exports = {rewritePart,isExpression};

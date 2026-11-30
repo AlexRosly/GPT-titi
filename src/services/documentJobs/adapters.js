@@ -15,6 +15,9 @@ function excelSummary(r) {
   return changed + skipped + verified + ` Cleared cached results for ${calculation.unverifiedCount} formulas requiring native calculation, including ${pending}. Open the copy in Excel, run a full recalculation and save it to refresh these results.`;
 }
 const sheetSummaries = new Map([
+  ['xlsx-move-sheet-v1',{count:'checkedSheets',text:r=>r.movedSheets
+    ? 'Аркуш «'+r.sourceSheet+'» переміщено з позиції '+r.previousPosition+' на позицію '+r.newPosition+'. Аркушів у книзі — '+r.sheetCount+'.'
+    : 'Аркуш «'+r.sourceSheet+'» уже на запитаній позиції '+r.newPosition+'. Додано перевірену копію книги.'}],
   ['xlsx-add-sheet-v1',{count:'addedSheets',text:r=>'Додано порожній аркуш «'+r.sheetName+'» у кінець книги. Аркушів у копії — '+r.sheetCount+'.'}],
   ['xlsx-rename-sheet-v1',{count:'renamedSheets',text:r=>'Аркуш «'+r.previousName+'» перейменовано на «'+r.sheetName+'». Формул у клітинках з оновленим посиланням — '+r.updatedCellFormulas+'.'}],
   ['xlsx-copy-sheet-v1',{count:'copiedSheets',text:r=>'Аркуш «'+r.sourceSheet+'» скопійовано в кінець книги під назвою «'+r.sheetName+'». Аркушів у копії — '+r.sheetCount+'.'}],
@@ -43,4 +46,4 @@ function get(name) {
     summary:excelSummary,
     run:(...args)=>require('../xlsx/process').run(...args)};
 }
-module.exports={get};
+module.exports={get,isSheetStructure:name=>sheetSummaries.has(name)};

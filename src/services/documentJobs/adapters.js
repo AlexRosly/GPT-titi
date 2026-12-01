@@ -15,6 +15,12 @@ function excelSummary(r) {
   return changed + skipped + verified + ` Cleared cached results for ${calculation.unverifiedCount} formulas requiring native calculation, including ${pending}. Open the copy in Excel, run a full recalculation and save it to refresh these results.`;
 }
 const sheetSummaries = new Map([
+  ['xlsx-delete-rows-v1',{count:'checkedSheets',text:r=>{
+    const last=r.firstRow+r.deletedRows-1;
+    const range=r.deletedRows===1?'рядок '+r.firstRow:'рядки '+r.firstRow+'–'+last;
+    const errors=r.referenceErrorFormulas?' Формул із результатом #REF! у копії — '+r.referenceErrorFormulas+'.':'';
+    return 'На аркуші «'+r.sheetName+'» видалено '+range+'. Перевірено результатів формул у книзі — '+r.verifiedFormulas+'.'+errors;
+  }}],
   ['xlsx-insert-rows-v1',{count:'checkedSheets',text:r=>'На аркуші «'+r.sheetName+'» перед рядком '+r.beforeRow+' вставлено порожніх рядків — '+r.insertedRows+'. Перевірено результатів формул у книзі — '+r.verifiedFormulas+'.'}],
   ['xlsx-move-sheet-v1',{count:'checkedSheets',text:r=>r.movedSheets
     ? 'Аркуш «'+r.sourceSheet+'» переміщено з позиції '+r.previousPosition+' на позицію '+r.newPosition+'. Аркушів у книзі — '+r.sheetCount+'.'

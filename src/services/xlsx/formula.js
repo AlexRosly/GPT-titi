@@ -13,10 +13,11 @@ function colName(n) {
   return name;
 }
 const reference = /^(?:(('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!))?(\$?)([A-Z]{1,3})(\$?)([1-9]\d{0,6})(?![\p{L}\p{N}_.$])/iu;
+const referenceError = /^(?:(?:'(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?#REF!/iu;
 // These functions have explicit inputs. Their references can be indexed even
 // though this numeric evaluator cannot produce their results.
 const staticFunctions = new Set(['ABS','AVERAGE','MIN','MAX','COUNT','COUNTA','PRODUCT','IF','IFERROR','COUNTIF','COUNTIFS','MATCH']);
-function parse(input, dc = 0, dr = 0, dependenciesOnly = false, visitReference) {
+function parse(input, dc = 0, dr = 0, dependenciesOnly = false, visitReference, allowRefError = false) {
   if (typeof input !== 'string' || input.length > 1024) invalid();
   const source = input.trim().replace(/^=/, '');
   const offset = visitReference ? input.indexOf(source) : 0;
@@ -27,7 +28,7 @@ function parse(input, dc = 0, dr = 0, dependenciesOnly = false, visitReference) 
     if (!source.startsWith(s, pos)) return false;
     pos += s.length; expression += s; return true;
   }
-  function ref(inheritedSheet) {
+  function ref(inheritedSheet, rangeEnd=false) {
     skip();
     const match = reference.exec(source.slice(pos));
     if (!match) invalid();
@@ -37,7 +38,7 @@ function parse(input, dc = 0, dr = 0, dependenciesOnly = false, visitReference) 
     if (c < 1 || c > 16384 || r < 1 || r > 1048576) throw fail('XLSX_FORMULA_REFERENCE');
     const sheet = quoted?.startsWith("'") ? quoted.slice(1,-1).replace(/''/g,"'") : quoted;
     if (visitReference) visitReference(sheet ?? inheritedSheet, r,
-      offset + pos + match[0].length - digits.length, digits.length);
+      offset + pos + match[0].length - digits.length, digits.length, offset+pos, rangeEnd);
     expression += (prefix || '') + fixedCol + colName(c) + fixedRow + r;
     pos += match[0].length;
     return {kind:'ref', sheet, c, r};
@@ -55,6 +56,7 @@ function parse(input, dc = 0, dr = 0, dependenciesOnly = false, visitReference) 
       const rest = source.slice(pos);
       const fn = /^([A-Z][A-Z0-9_.]*)\s*\(/i.exec(rest);
       const num = /^(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?/i.exec(rest);
+      const lost = allowRefError && referenceError.exec(rest);
       if (fn) {
         const name = fn[1].toUpperCase();
         if (!['SUM','ROUND','SUMPRODUCT'].includes(name)) {
@@ -66,13 +68,16 @@ function parse(input, dc = 0, dr = 0, dependenciesOnly = false, visitReference) 
         while (take(',')) args.push(binary(0));
         if (!take(')') || (name === 'ROUND' && args.length !== 2) || (name === 'SUMPRODUCT' && args.length !== 1)) invalid();
         node = {kind:'call', name, args};
+      } else if (lost) {
+        pos+=lost[0].length; expression+=lost[0];
+        node = {kind:'refError'};
       } else if (num) {
         pos += num[0].length; expression += num[0];
         node = {kind:'number', value:numeric(Number(num[0]))};
       } else {
         node = ref();
         if (take(':')) {
-          const end = ref(node.sheet);
+          const end = ref(node.sheet,true);
           if (end.sheet && end.sheet !== node.sheet) invalid();
           node = {kind:'range', from:node, to:end};
         }
@@ -130,6 +135,7 @@ function rounded(value, places) {
 }
 function evaluate(tree, read, vectorRound = false) {
   switch (tree.kind) {
+    case 'refError': throw fail('XLSX_FORMULA_REF_ERROR');
     case 'number': return tree.value;
     case 'ref': return read(tree);
     case 'range': {
@@ -180,7 +186,7 @@ function atCell(sheet, address, operation) {
 
 // A new workbook and an edit use different sources for input cells. Both walk
 // the same numeric dependency graph and calculate each formula only once.
-function workbookCalculator(readReference) {
+function workbookCalculator(readReference, allowRefError = false) {
   const active = new Set();
   let visits = 0;
   return function calculate(item) {
@@ -194,6 +200,10 @@ function workbookCalculator(readReference) {
           if (++visits > 1000000) throw fail('XLSX_FORMULA_LIMIT');
           return readReference(item, ref, calculate);
         }));
+        return item.result;
+      } catch (error) {
+        if (!allowRefError || error.fileError!=='XLSX_FORMULA_REF_ERROR') throw error;
+        item.result='#REF!';
         return item.result;
       } finally {
         active.delete(item);

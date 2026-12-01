@@ -21,6 +21,10 @@ async function run({turn,token,model,call,available,signal,completionAllowed}){
     args.beforeRow=turn.xlsxEditPlan.beforeRow;
     args.count=turn.xlsxEditPlan.count;
    }
+   if(turn.xlsxEditPlan.operation==='delete_rows'){
+    args.firstRow=turn.xlsxEditPlan.firstRow;
+    args.count=turn.xlsxEditPlan.count;
+   }
    if(turn.xlsxEditPlan.operation==='move_sheet'){
     args.position=turn.xlsxEditPlan.position;
     if(turn.xlsxEditPlan.relativeTo!==undefined)args.relativeTo=turn.xlsxEditPlan.relativeTo;

@@ -80,7 +80,8 @@ async function publish(job,token,keys,output,errorCode=null){
         current.xlsxEditPlan.sourceChecksum!==job.sourceChecksum || current.xlsxEditPlan.sheetName!==job.plan.sheetName ||
         current.xlsxEditPlan.fromSheet!==job.plan.fromSheet || current.xlsxEditPlan.position!==job.plan.position ||
         current.xlsxEditPlan.relativeTo!==job.plan.relativeTo || current.xlsxEditPlan.beforeRow!==job.plan.beforeRow ||
-        current.xlsxEditPlan.count!==job.plan.count || !require('../xlsx/sourceCopy').matchesStructure(current.xlsxEditPlan,output.report))
+        current.xlsxEditPlan.firstRow!==job.plan.firstRow || current.xlsxEditPlan.count!==job.plan.count ||
+        !require('../xlsx/sourceCopy').matchesStructure(current.xlsxEditPlan,output.report))
      throw fail(format.verificationFailed);
    }
    const source=await require('../../models/managedFile').updateOne({_id:job.sourceFile,user:job.user,status:'ready',checksum:job.sourceChecksum,

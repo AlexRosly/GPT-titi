@@ -22,10 +22,10 @@ function targets(operations, selection) {
   }
   return edits;
 }
-function effective(cell, dependenciesOnly = false) {
+function effective(cell, dependenciesOnly = false, allowRefError = false) {
   const def = cell.definition;
   if ((def.type === 'normal' || dependenciesOnly && def.type === 'array') && def.expression)
-    return formula.parse(def.expression,0,0,dependenciesOnly);
+    return formula.parse(def.expression,0,0,dependenciesOnly,undefined,allowRefError);
   if (def.type !== 'shared' || !def.master) throw fail('XLSX_FORMULA_UNSUPPORTED');
   const original = policy.range(def.master.cell), member = policy.range(cell.ref);
   if (!contains(policy.range(def.master.range),member.c1,member.r1)) throw fail('XLSX_FORMULA_REFERENCE');
@@ -69,7 +69,7 @@ function restore(request,rows,chunk) {
     }
   }
 }
-function build(book, requested, selection) {
+function build(book, requested, selection, {allowRefError=false}={}) {
   const engine = require('./engine');
   const calculation = book.parts.get('xl/workbook.xml').toString('utf8').match(/<calcPr\b[^>]*>/)?.[0] || '';
   if (/\bfullPrecision=["'](?:0|false)["']/.test(calculation)) throw fail('XLSX_FORMULA_PRECISION_AS_DISPLAYED');
@@ -113,7 +113,7 @@ function build(book, requested, selection) {
     }
     for (const item of cells.values()) {
       if (!item.formula && item.cell?.formula) {
-        item.formula = formula.atCell(info.name,item.ref,()=>effective(item.cell));
+        item.formula = formula.atCell(info.name,item.ref,()=>effective(item.cell,false,allowRefError));
         item.split = item.cell.definition.type === 'shared' && groups.has(item.cell.definition.master.cell);
       }
       if (item.formula) {
@@ -130,13 +130,17 @@ function build(book, requested, selection) {
     if (!dep) return null;
     if (!dep.formula) {
       if (dep.cell.type === 'd') throw fail('XLSX_FORMULA_NON_NUMERIC');
-      if (dep.cell.type === 'e') throw fail('XLSX_FORMULA_INPUT_ERROR');
+      if (dep.cell.type === 'e') {
+        if (allowRefError && dep.cell.value==='#REF!') throw fail('XLSX_FORMULA_REF_ERROR');
+        throw fail('XLSX_FORMULA_INPUT_ERROR');
+      }
       return dep.cell.value;
     }
     const result = calculateDependency(dep);
+    if (allowRefError && result==='#REF!') throw fail('XLSX_FORMULA_REF_ERROR');
     if (dep.affected) item.affected = true;
     return result;
-  });
+  },allowRefError);
   let verifiedCount = 0;
   for (const item of allFormulas) {
     calculate(item);
@@ -154,8 +158,9 @@ function build(book, requested, selection) {
 function replaceCache(raw, cell, value) {
   const start = cell.cacheStart ?? cell.formulaEnd ?? cell.openEnd;
   const end = cell.cacheEnd ?? start;
-  const opening = raw.slice(cell.start,cell.openEnd)
+  let opening = raw.slice(cell.start,cell.openEnd)
     .replace(/\s+t\s*=\s*(?:"[^"]*"|'[^']*')/,'');
+  if (value==='#REF!') opening=opening.slice(0,-1)+' t="e">';
   const cache = value === null ? '' : '<v>'+value+'</v>';
   return opening + raw.slice(cell.openEnd,start) + cache + raw.slice(end,cell.end);
 }

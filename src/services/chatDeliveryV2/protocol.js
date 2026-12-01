@@ -99,6 +99,8 @@ const CODES = {
   XLSX_MOVE_SCOPE: ["Request one worksheet move within the same workbook. Give the sheet name and its destination.", false],
   XLSX_INSERT_POSITION: ["Specify a worksheet, a positive number of blank rows and the row number to insert before.", false],
   XLSX_INSERT_SCOPE: ["Request one insertion of whole blank rows on a named worksheet.", false],
+  XLSX_DELETE_POSITION: ["Specify a named worksheet and the first and last row numbers to delete, or one row number.", false],
+  XLSX_DELETE_SCOPE: ["Request one contiguous range of whole rows on a named worksheet.", false],
   XLSX_RENAME_NAMES_REQUIRED: ["Specify the current and new Excel worksheet names. Put names with spaces in quotes.", false],
   XLSX_RENAME_SCOPE: ["Request one worksheet rename and an updated copy. Other edits can be requested separately.", false],
   XLSX_APPEND_NAME_REQUIRED: ["Give the new worksheet a valid Excel name. Put multiword names in quotes.", false],

@@ -3,6 +3,7 @@ const engine = require('./engine');
 const {main,rel,docRel,attr,metadata,children,attribute,change,checkProtection} = require('./structureXml');
 const {unsupported} = require('./rowReferences');
 const {fail} = require('../files/validation');
+const deletion = require('./deleteRowParts');
 
 const wbPath='xl/workbook.xml';
 const relPath=part=>path.join(path.dirname(part),'_rels',path.basename(part)+'.rels');
@@ -77,7 +78,11 @@ function rewriteXml(xml,owner,active,refs,args,stats,kind,sheets) {
       if (node.local==='calcPr' && (attr(node,'refMode')==='R1C1' || /^(0|false)$/i.test(attr(node,'fullPrecision')))) unsupported();
       if (active) {
         for (const name of localAttributes.get(node.local)||[]) {
-          if (attr(node,name)!==undefined) set(name,refs.areas(attr(node,name),owner,{local:true}));
+          if (attr(node,name)===undefined) continue;
+          const anchor=['selection','sheetView','sheetPr'].includes(node.local);
+          const mapped=refs.areas(attr(node,name),owner,{local:true,anchor});
+          if (!mapped && node.local!=='dimension') unsupported();
+          set(name,mapped||'A1');
         }
         if (node.local==='row') set('r',String(refs.row(Number(attr(node,'r')))));
         if (node.local==='c') set('r',refs.areas(attr(node,'r'),owner,{local:true}));
@@ -85,13 +90,18 @@ function rewriteXml(xml,owner,active,refs,args,stats,kind,sheets) {
           const top=attr(node,'topLeftCell'), split=Number(attr(node,'ySplit')||0);
           const frozen=['frozen','frozenSplit'].includes(attr(node,'state'));
           if (frozen && (!Number.isInteger(split) || split<0)) unsupported();
-          if (frozen && split>=args.beforeRow) set('ySplit',String(refs.row(split)));
+          const frozenRows=frozen?refs.frozenRows(split):split;
+          if (frozenRows!==split) set('ySplit',frozenRows?String(frozenRows):null);
           // The first scrollable row immediately below a frozen block still shows the new blank row.
           if (top && !(frozen && args.beforeRow===split+1 && /\d+$/.exec(top)?.[0]===String(split+1)))
-            set('topLeftCell',refs.areas(top,owner,{local:true}));
+            set('topLeftCell',refs.areas(top,owner,{local:true,anchor:true}));
         }
       }
-      if (node.local==='hyperlink' && attr(node,'location')) set('location',refs.areas(attr(node,'location'),owner));
+      if (node.local==='hyperlink' && attr(node,'location')) {
+        const next=refs.areas(attr(node,'location'),owner);
+        if (!next) unsupported();
+        set('location',next);
+      }
       if (node.local==='table' && (attr(node,'connectionId') || ![undefined,'worksheet'].includes(attr(node,'tableType')))) unsupported();
       if (['calculatedColumnFormula','totalsRowFormula'].includes(node.local) ||
           (node.local==='tableColumn' && ![undefined,'none'].includes(attr(node,'totalsRowFunction')))) unsupported();
@@ -102,7 +112,8 @@ function rewriteXml(xml,owner,active,refs,args,stats,kind,sheets) {
         const local=attr(node,'localSheetId'), context=local===undefined?undefined:sheets[Number(local)]?.name;
         if (local!==undefined && (!/^\d+$/u.test(local) || !context)) unsupported();
         const builtin=/^_xlnm\.(Print_Area|Print_Titles|_FilterDatabase)$/iu.test(attr(node,'name')||'');
-        capture={tag:node.name,start:end,text:'',map:text=>literal(text)?text:refs.areas(text,context,{defined:true,builtin})};
+        capture={tag:node.name,start:end,text:'',map:text=>literal(text) || refs.deleting && /^(?:(?:'(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?#REF!$/iu.test(text) ? text
+          :refs.areas(text,context,{defined:true,builtin})||refs.lostReference};
       } else if (['formula','formula1','formula2'].includes(node.local)) {
         // Relative CF/validation expressions depend on the top-left cell of each applied area.
         capture={tag:node.name,start:end,text:'',map:text=>literal(text)?text:unsupported()};
@@ -125,9 +136,19 @@ function rewriteXml(xml,owner,active,refs,args,stats,kind,sheets) {
 function adjustParts(book,target,args,refs,stats) {
   const parts=new Map(book.parts), {tables,sheetLinks}=packageParts(book);
   const workbook=engine.xmlOf(parts,wbPath);
-  checkProtection(parts,metadata(workbook,main,'workbook'));
+  const wb=metadata(workbook,main,'workbook');
+  checkProtection(parts,wb);
+  if (refs.deleting) {
+    const output=deletion.workbookNames(workbook,wb,book,target,refs);
+    if (output) parts.set(wbPath,output);
+  }
   const apply=(part,owner,kind)=>{
-    const result=rewriteXml(engine.xmlOf(parts,part),owner,owner===target.name,refs,args,stats,kind,book.sheets);
+    let xml=engine.xmlOf(parts,part);
+    if (refs.deleting && owner===target.name) {
+      const pruned=deletion.prune(xml,owner,refs);
+      if (pruned!==xml) { xml=pruned; parts.set(part,Buffer.from(xml)); }
+    }
+    const result=rewriteXml(xml,owner,owner===target.name,refs,args,stats,kind,book.sheets);
     if (result) parts.set(part,result);
   };
   apply(wbPath,undefined,'workbook');
@@ -136,7 +157,9 @@ function adjustParts(book,target,args,refs,stats) {
   for (const [part,{xml,rels,owner}] of sheetLinks) {
     const patches=[];
     for (const n of children(rels,rel,'Relationship')) if (attr(n,'Type')===docRel+'/hyperlink') {
-      const old=attr(n,'Target'), next='#'+refs.areas(old.slice(1),owner);
+      const old=attr(n,'Target'), area=refs.areas(old.slice(1),owner);
+      if (!area) unsupported();
+      const next='#'+area;
       if (next!==old) patches.push(attribute(xml,n.start,n.openEnd,'Target',next));
     }
     if (patches.length) parts.set(part,change(xml,patches));

@@ -1,1 +1,1 @@
-module.exports = require('./rowEdit')('insert_rows');
+module.exports = require('./gridEdit')('insert_rows');

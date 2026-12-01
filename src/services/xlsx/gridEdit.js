@@ -1,18 +1,18 @@
-// Durable whole-row edits share the coordinate mapping, numerical verification and publication contract.
+// Durable whole-row and whole-column edits share the coordinate mapping, numerical verification and publication contract.
 const engine = require('./engine');
 const formulaEdit = require('./formulaEdit');
 const {fail} = require('../files/validation');
 const {validSheetName} = require('../files/office');
 const {key} = require('./structureXml');
-const {rowReferences,validPosition,unsupported} = require('./rowReferences');
-const {adjustParts} = require('./rowEditParts');
+const {rowReferences,columnReferences,validPosition,lastColumn,unsupported} = require('./rowReferences');
+const {adjustParts} = require('./gridEditParts');
 const invalid = () => {throw fail('XLSX_VERIFICATION_FAILED');};
 const checkpointError = () => {throw fail('DOCUMENT_CHECKPOINT_INVALID');};
 
-function targetSheet(book,args,selection,first,invalidPosition) {
+function targetSheet(book,args,selection,first,invalidPosition,limit) {
   if (book.checksum!==args.sourceChecksum || selection?.sourceChecksum!==book.checksum || selection.fileId!==args.fileId)
     throw fail('XLSX_SOURCE_CHANGED');
-  if (!validSheetName(args.sheetName) || !validPosition(first,args.count)) throw fail(invalidPosition);
+  if (!validSheetName(args.sheetName) || !validPosition(first,args.count,limit)) throw fail(invalidPosition);
   if (new Set(book.sheets.map(s=>key(s.name))).size!==book.sheets.length ||
       new Set(book.sheets.map(s=>s.name.toUpperCase())).size!==book.sheets.length ||
       new Set(book.sheets.map(s=>s.path)).size!==book.sheets.length) unsupported();
@@ -43,7 +43,7 @@ function calculateCaches(book,allowRefError) {
   return plan;
 }
 
-function verifyRows(original,output,target,refs,calculation) {
+function verifyCells(original,output,target,refs,calculation) {
   let verifiedFormulas=0, removedStoredRows=0, referenceErrorFormulas=0;
   if (original.sheets.length!==output.sheets.length) invalid();
   for (const [i,info] of original.sheets.entries()) {
@@ -60,7 +60,8 @@ function verifyRows(original,output,target,refs,calculation) {
       const saved=engine.cells(output,after.xml.slice(row.start,row.end),row.r,after.shared);
       if (source.size!==saved.size) invalid();
       for (const [column,cell] of source) {
-        const result=saved.get(column);
+        const mappedColumn=info.path===target.path?refs.column(column):column;
+        const result=saved.get(mappedColumn);
         if (!result || cell.style!==result.style || cell.formula!==result.formula) invalid();
         if (cell.formula) {
           const expression=refs.expression(cell.definition.expression,info.name);
@@ -78,22 +79,25 @@ function verifyRows(original,output,target,refs,calculation) {
   return {verifiedFormulas,removedStoredRows,referenceErrorFormulas};
 }
 
-module.exports = function rowAdapter(operation) {
-  const deleting=operation==='delete_rows', field=deleting?'firstRow':'beforeRow';
-  const invalidPosition=deleting?'XLSX_DELETE_POSITION':'XLSX_INSERT_POSITION';
+module.exports = function gridAdapter(operation) {
+  const deleting=operation==='delete_rows', columns=operation==='insert_columns';
+  const field=columns?'beforeColumn':deleting?'firstRow':'beforeRow';
+  const invalidPosition=columns?'XLSX_COLUMN_POSITION':deleting?'XLSX_DELETE_POSITION':'XLSX_INSERT_POSITION';
+  const limit=columns?lastColumn:undefined;
   const checkpoint=args=>JSON.stringify([operation,args.sourceChecksum,args.sheetName,args[field],args.count]);
   function* chunks(book,args,selection,cursor=0) {
-    targetSheet(book,args,selection,args[field],invalidPosition);
+    targetSheet(book,args,selection,args[field],invalidPosition,limit);
     if (cursor===1) return;
     if (cursor!==0) checkpointError();
     yield {cursor:0,processed:1,total:1,start:0,end:0,xml:checkpoint(args),matched:1,changed:1,formulaSkipped:0,nonNumericSkipped:0};
   }
   async function assemble(book,args,selection,records) {
-    const first=args[field], target=targetSheet(book,args,selection,first,invalidPosition);
+    const first=args[field], target=targetSheet(book,args,selection,first,invalidPosition,limit);
     const saved=records?.[0], payload=checkpoint(args);
     if (records?.length!==1 || saved?.cursor!==0 || saved.processed!==1 || saved.total!==1 ||
         saved.matched!==1 || saved.changed!==1 || saved.xml!==payload || saved.hash!==engine.hash(payload)) checkpointError();
-    const refs=rowReferences(book,target.name,first,args.count,deleting), stats={updatedCellFormulas:0};
+    const refs=columns?columnReferences(book,target.name,first,args.count):rowReferences(book,target.name,first,args.count,deleting);
+    const stats={updatedCellFormulas:0};
     let parts;
     try {
       parts=adjustParts(book,target,args,refs,stats);
@@ -101,16 +105,16 @@ module.exports = function rowAdapter(operation) {
       if (deleting && error.fileError==='XLSX_INSERT_DEPENDENCY') throw fail('XLSX_DELETE_DEPENDENCY');
       throw error;
     }
-    const calculation=calculateCaches({...book,parts},deleting);
+    const calculation=calculateCaches({...book,parts},deleting || columns);
     if (deleting) require('./deleteRowStrings').compactSharedStrings(book,parts,target,refs);
     const {buffer,verified}=await engine.writeVerified(parts);
-    const {verifiedFormulas,removedStoredRows,referenceErrorFormulas}=verifyRows(book,verified,target,refs,calculation);
+    const {verifiedFormulas,removedStoredRows,referenceErrorFormulas}=verifyCells(book,verified,target,refs,calculation);
     const action=deleting?{firstRow:first,deletedRows:args.count,removedStoredRows,referenceErrorFormulas}
-      :{beforeRow:first,insertedRows:args.count};
+      :columns?{beforeColumn:first,insertedColumns:args.count}:{beforeRow:first,insertedRows:args.count};
     return {buffer,report:{version:1,operation,sheetName:args.sheetName,...action,
       checkedSheets:1,sheetCount:book.sheets.length,verifiedFormulas,...stats,
       sourceChecksum:book.checksum,resultChecksum:engine.hash(buffer),matched:1,changed:1,chunks:1,
-      rowMappingVerified:true,otherPartsByteIdentical:true,structuralChecksPassed:true}};
+      [columns?'columnMappingVerified':'rowMappingVerified']:true,otherPartsByteIdentical:true,structuralChecksPassed:true}};
   }
   return {load:engine.load,hash:engine.hash,chunks,assemble};
 };

@@ -23,6 +23,7 @@ function sheetTool(name,description) {
 }
 const structural = new Map([
  ['delete_rows',{adapter:'xlsx-delete-rows-v1',tool:sheetTool('delete_xlsx_rows','Delete exactly the requested contiguous whole rows from a verified copy of one named worksheet, shifting surviving rows and updating references. The server binds the range.')}],
+ ['insert_columns',{adapter:'xlsx-insert-columns-v1',tool:sheetTool('insert_xlsx_columns','Insert whole blank columns before the column bound to the user request. The server binds the worksheet, position and count.')}],
  ['insert_rows',{adapter:'xlsx-insert-rows-v1',tool:sheetTool('insert_xlsx_rows','Insert the requested number of whole blank rows before the specified row. The server binds the count and position.')}],
  ['move_sheet',{adapter:'xlsx-move-sheet-v1',tool:sheetTool('move_xlsx_sheet','Move one existing worksheet to the requested position within the same workbook. The server binds its position and any reference worksheet from the request.')}],
  ['append_sheet',{adapter:'xlsx-add-sheet-v1',tool:sheetTool('append_xlsx_sheet','Append the requested blank worksheet to the end of a verified copy.')}],

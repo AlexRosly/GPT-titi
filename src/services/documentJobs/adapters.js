@@ -15,6 +15,11 @@ function excelSummary(r) {
   return changed + skipped + verified + ` Cleared cached results for ${calculation.unverifiedCount} formulas requiring native calculation, including ${pending}. Open the copy in Excel, run a full recalculation and save it to refresh these results.`;
 }
 const sheetSummaries = new Map([
+  ['xlsx-insert-columns-v1',{count:'checkedSheets',text:r=>{
+    const column=require('../xlsx/formula').colName(r.beforeColumn);
+    return 'На аркуші «'+r.sheetName+'» перед стовпцем '+column+' вставлено порожніх стовпців — '+r.insertedColumns+
+      '. Перевірено результатів формул у книзі — '+r.verifiedFormulas+'.';
+  }}],
   ['xlsx-delete-rows-v1',{count:'checkedSheets',text:r=>{
     const last=r.firstRow+r.deletedRows-1;
     const range=r.deletedRows===1?'рядок '+r.firstRow:'рядки '+r.firstRow+'–'+last;

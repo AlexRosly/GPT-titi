@@ -644,6 +644,36 @@ for (const apiMode of ['chat_completions','responses']) {
     assert.equal(deleteReply.computation.reason,'XLSX_SHEET_NOT_FOUND');
     assert.equal(await File.countDocuments({user:user.id,originalName:'bad-deletion.xlsx'}),0);
     assert.equal(await models.ChatBillingLedger.countDocuments({turnId:badDelete}),1);
+
+    editTool='insert_xlsx_columns';
+    const columnChat=useAttachment?await models.ChatConversation.create({user:user.id,modelId}):deleteChat;
+    const columnFiles=useAttachment?[{fileId:deleted.file.id,storage:'private'}]:[];
+    const columnPrompt='На аркуші «Витрати листопада» встав один порожній стовпець перед стовпцем C й поверни файл під назвою GPTiti_insert_column_test.xlsx.';
+    structuralSteps(deleted,'proposed.xlsx');
+    const columnId=await send(columnPrompt,{filename:'GPTiti_insert_column_test.xlsx'},columnFiles,columnChat);
+    const columnTurn=await models.ChatTurn.findOne({turnId:columnId});
+    assert.deepEqual(columnTurn.xlsxEditPlan,{sourceFileId:deleted.file.id,sourceChecksum:deleted.file.checksum,
+      operation:'insert_columns',sheetName:'Витрати листопада',beforeColumn:3,count:1});
+    const columnJob=await Job.findOne({turn:columnTurn._id});
+    assert.equal(columnJob.adapter,'xlsx-insert-columns-v1');
+    assert.equal(columnJob.plan.beforeColumn,3);
+    await queue.runOnce();
+    await worker.recoverExpired();
+    await worker.recoverExpired();
+    const columnCopy=await attachment(columnId);
+    assert.equal(columnCopy.file.originalName,'GPTiti_insert_column_test.xlsx');
+    assert.equal(columnCopy.file.documentEdit.sourceFileId,deleted.file.id);
+    assert.equal(columnCopy.file.documentEdit.columnMappingVerified,true);
+    assert.equal(columnCopy.file.documentEdit.verifiedFormulas,4);
+    const columnBook=new (require('exceljs').Workbook)();
+    await columnBook.xlsx.load(columnCopy.buffer);
+    const target=columnBook.getWorksheet('Витрати листопада');
+    assert.equal(target.getCell('C1').value,null);
+    assert.equal(target.getCell('C2').value,null);
+    assert.deepEqual(target.getCell('E2').value,{formula:'ROUND(B2*D2,2)',result:13.5});
+    assert.deepEqual(columnBook.getWorksheet('Підсумок').getCell('B2').value,{formula:"SUM('Витрати листопада'!E2:E2)",result:13.5});
+    assert.deepEqual(columnBook.getWorksheet('Копія листопада').getCell('D3').value,{formula:'ROUND(B3*C3,2)',result:13.5});
+    assert.deepEqual((await store.read(user.id,deleted.file.id)).buffer,deleted.buffer);
     assert.equal(steps.length,0);
   });
 }

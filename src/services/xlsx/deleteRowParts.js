@@ -49,7 +49,7 @@ function prune(xml,owner,refs) {
       if (name==='table') checkTable(node,refs);
       if (name==='pane' && ['frozen','frozenSplit'].includes(attr(node,'state'))) {
         const split=Number(attr(node,'ySplit')||0);
-        if (split>0 && refs.frozenRows(split)===0 && frame.view) {
+        if (split>0 && refs.frozenBoundary(split)===0 && frame.view) {
           frame.view.resetSelections=true;
           if (!Number(attr(node,'xSplit')||0)) frame.drop=true;
           else {

@@ -4,6 +4,7 @@ const {main,rel,docRel,attr,metadata,children,attribute,change,checkProtection} 
 const {unsupported} = require('./rowReferences');
 const {fail} = require('../files/validation');
 const deletion = require('./deleteRowParts');
+const {range} = require('./policy');
 
 const wbPath='xl/workbook.xml';
 const relPath=part=>path.join(path.dirname(part),'_rels',path.basename(part)+'.rels');
@@ -62,9 +63,37 @@ function packageParts(book) {
   return {tables,sheetLinks};
 }
 
+// Column widths, row span hints and filter criteria use numeric column positions
+// rather than A1 addresses. A filter column ID is relative to the filter's left edge.
+function updateColumnMetadata(node,set,refs,first,filter) {
+  const name=node.local;
+  if (name==='col') {
+    const low=Number(attr(node,'min')), high=Number(attr(node,'max'));
+    if (low>high) unsupported();
+    set('min',String(refs.column(low)));
+    set('max',String(refs.column(high)));
+  } else if (name==='row' && attr(node,'spans')!==undefined) {
+    const spans=attr(node,'spans').replace(/\S+/gu,pair=>{
+      const match=/^(\d+):(\d+)$/u.exec(pair);
+      if (!match || Number(match[1])>Number(match[2])) unsupported();
+      return refs.column(Number(match[1]))+':'+refs.column(Number(match[2]));
+    });
+    set('spans',spans);
+  } else if (name==='filterColumn') {
+    const id=Number(attr(node,'colId'));
+    if (!filter || !Number.isSafeInteger(id) || id<0 || filter.c1+id>filter.c2) unsupported();
+    set('colId',String(refs.column(filter.c1+id)-refs.column(filter.c1)));
+  } else if (name==='table') {
+    const bounds=range(attr(node,'ref'));
+    // A table requires a unique header and a tableColumn record for each field.
+    // A blank whole-column operation can move a table intact at either edge.
+    if (bounds.c1<first && first<=bounds.c2) throw fail('XLSX_COLUMN_TABLE');
+  }
+}
+
 function rewriteXml(xml,owner,active,refs,args,stats,kind,sheets) {
   const patches=[];
-  let capture=null;
+  let capture=null, filter=null;
   engine.parse(xml,{
     open(node,start,end,depth) {
       if (capture) unsupported();
@@ -77,6 +106,10 @@ function rewriteXml(xml,owner,active,refs,args,stats,kind,sheets) {
       if (node.local==='sheetProtection' && active && !/^(0|false|off)$/i.test(attr(node,'sheet')??'1')) protectedEdit();
       if (node.local==='calcPr' && (attr(node,'refMode')==='R1C1' || /^(0|false)$/i.test(attr(node,'fullPrecision')))) unsupported();
       if (active) {
+        if (refs.columns) {
+          if (node.local==='autoFilter' && attr(node,'ref')) filter=range(attr(node,'ref'));
+          updateColumnMetadata(node,set,refs,args.beforeColumn,filter);
+        }
         for (const name of localAttributes.get(node.local)||[]) {
           if (attr(node,name)===undefined) continue;
           const anchor=['selection','sheetView','sheetPr'].includes(node.local);
@@ -87,14 +120,19 @@ function rewriteXml(xml,owner,active,refs,args,stats,kind,sheets) {
         if (node.local==='row') set('r',String(refs.row(Number(attr(node,'r')))));
         if (node.local==='c') set('r',refs.areas(attr(node,'r'),owner,{local:true}));
         if (node.local==='pane') {
-          const top=attr(node,'topLeftCell'), split=Number(attr(node,'ySplit')||0);
+          const axis=refs.columns?'xSplit':'ySplit';
+          const top=attr(node,'topLeftCell'), split=Number(attr(node,axis)||0);
           const frozen=['frozen','frozenSplit'].includes(attr(node,'state'));
           if (frozen && (!Number.isInteger(split) || split<0)) unsupported();
-          const frozenRows=frozen?refs.frozenRows(split):split;
-          if (frozenRows!==split) set('ySplit',frozenRows?String(frozenRows):null);
-          // The first scrollable row immediately below a frozen block still shows the new blank row.
-          if (top && !(frozen && args.beforeRow===split+1 && /\d+$/.exec(top)?.[0]===String(split+1)))
-            set('topLeftCell',refs.areas(top,owner,{local:true,anchor:true}));
+          const mapped=frozen?refs.frozenBoundary(split):split;
+          if (mapped!==split) set(axis,mapped?String(mapped):null);
+          if (top) {
+            const address=range(top.toUpperCase()), coord=refs.columns?address.c1:address.r1;
+            const before=refs.columns?args.beforeColumn:args.beforeRow;
+            // Insertion at the first scrollable position keeps the new blank visible.
+            if (!(frozen && before===split+1 && coord===split+1))
+              set('topLeftCell',refs.areas(top,owner,{local:true,anchor:true}));
+          }
         }
       }
       if (node.local==='hyperlink' && attr(node,'location')) {
@@ -112,7 +150,7 @@ function rewriteXml(xml,owner,active,refs,args,stats,kind,sheets) {
         const local=attr(node,'localSheetId'), context=local===undefined?undefined:sheets[Number(local)]?.name;
         if (local!==undefined && (!/^\d+$/u.test(local) || !context)) unsupported();
         const builtin=/^_xlnm\.(Print_Area|Print_Titles|_FilterDatabase)$/iu.test(attr(node,'name')||'');
-        capture={tag:node.name,start:end,text:'',map:text=>literal(text) || refs.deleting && /^(?:(?:'(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?#REF!$/iu.test(text) ? text
+        capture={tag:node.name,start:end,text:'',map:text=>literal(text) || (refs.deleting || refs.columns) && /^(?:(?:'(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?#REF!$/iu.test(text) ? text
           :refs.areas(text,context,{defined:true,builtin})||refs.lostReference};
       } else if (['formula','formula1','formula2'].includes(node.local)) {
         // Relative CF/validation expressions depend on the top-left cell of each applied area.
@@ -121,6 +159,7 @@ function rewriteXml(xml,owner,active,refs,args,stats,kind,sheets) {
     },
     text(value) { if (capture) capture.text+=value; },
     close(name,end) {
+      if (filter && name.split(':').at(-1)==='autoFilter') filter=null;
       if (capture?.tag!==name) return;
       const next=capture.map(capture.text);
       if (next!==capture.text) {

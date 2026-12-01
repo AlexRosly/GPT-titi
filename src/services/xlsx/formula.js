@@ -38,7 +38,8 @@ function parse(input, dc = 0, dr = 0, dependenciesOnly = false, visitReference, 
     if (c < 1 || c > 16384 || r < 1 || r > 1048576) throw fail('XLSX_FORMULA_REFERENCE');
     const sheet = quoted?.startsWith("'") ? quoted.slice(1,-1).replace(/''/g,"'") : quoted;
     if (visitReference) visitReference(sheet ?? inheritedSheet, r,
-      offset + pos + match[0].length - digits.length, digits.length, offset+pos, rangeEnd);
+      offset + pos + match[0].length - digits.length, digits.length, offset+pos, rangeEnd,
+      {number:c,letters,at:offset+pos+(prefix?.length||0)+fixedCol.length});
     expression += (prefix || '') + fixedCol + colName(c) + fixedRow + r;
     pos += match[0].length;
     return {kind:'ref', sheet, c, r};

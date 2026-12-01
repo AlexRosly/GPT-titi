@@ -34,7 +34,7 @@ function chooseSource(message, attached, prior) {
   const mentionsFilename = /\.xlsx(?![\p{L}\p{N}_])/u.test(sourceText);
   const attachmentContext = latestAttachments.length && latestAttachments.every(isWorkbook) && (attached.length || copy.test(text) || structure);
   const sheetInstruction=['rename_sheet','copy_sheet','move_sheet'].includes(structure?.plan.operation) ||
-    ['insert_rows','delete_rows'].includes(structure?.plan.operation) && Boolean(structure.plan.sheetName);
+    ['insert_rows','delete_rows','insert_columns'].includes(structure?.plan.operation) && Boolean(structure.plan.sheetName);
   if (!sheetInstruction && !mentionsFilename && !workbook.test(text) && !attachmentContext) return null;
   // A new attachment takes precedence. An explicit older basename can select an earlier turn.
   const named = group => group.filter(f => {
@@ -115,6 +115,13 @@ function unverified(turn, reason = 'XLSX_COPY_UNVERIFIED') {
     XLSX_INSERT_DEPENDENCY:'Книга містить формулу або пов’язаний об’єкт, для якого редактор поки не може перевірити вставлення рядків.',
     XLSX_WORKBOOK_PROTECTED:'Структуру книги або потрібний аркуш захищено від редагування.',
   };
+  const columnMessages = {
+    XLSX_SHEET_NOT_FOUND:'У книзі немає вказаного аркуша.',
+    XLSX_WORKBOOK_PROTECTED:'Книга або аркуш захищені від структурних змін.',
+    XLSX_COLUMN_OVERFLOW:'Вставлення посуває клітинки, формат або посилання за межу XFD.',
+    XLSX_COLUMN_TABLE:'Вибраний стовпець усередині структурованої таблиці Excel. Для нового поля таблиці потрібен заголовок.',
+    XLSX_INSERT_DEPENDENCY:'Книга містить формулу або об’єкт, для якого редактор не зміг перевірити зсув стовпців.',
+  };
   const deleteMessages = {
     XLSX_SHEET_NOT_FOUND:'У книзі немає аркуша з указаною назвою.',
     XLSX_WORKBOOK_PROTECTED:'Книгу або вибраний аркуш захищено від редагування.',
@@ -124,6 +131,8 @@ function unverified(turn, reason = 'XLSX_COPY_UNVERIFIED') {
   };
   const text = reason === 'USER_CANCELLED' ? 'Редагування книги зупинено.' : turn.xlsxEditPlan?.operation==='delete_rows'
     ? deleteMessages[reason] || 'Редактор не підтвердив результат видалення рядків. Оновлену копію не видано.'
+    : turn.xlsxEditPlan?.operation === 'insert_columns'
+    ? columnMessages[reason] || 'Редактор не підтвердив вставлення стовпців і перерахунок книги. Оновлену копію не видано.'
     : turn.xlsxEditPlan?.operation === 'insert_rows'
     ? insertMessages[reason] || 'Редактор не підтвердив вставлення рядків і перерахунок книги. Оновлену копію не видано.'
     : turn.xlsxEditPlan?.operation === 'move_sheet'
@@ -145,6 +154,13 @@ function matchesStructure(plan, report) {
     report.removedStoredRows>=0 && report.removedStoredRows<=plan.count && report.checkedSheets===1 && report.changed===1 &&
     report.rowMappingVerified===true && Number.isSafeInteger(report.verifiedFormulas) && report.verifiedFormulas>=0 &&
     Number.isSafeInteger(report.referenceErrorFormulas) && report.referenceErrorFormulas>=0 && report.referenceErrorFormulas<=report.verifiedFormulas;
+  if (plan?.operation==='insert_columns') {
+    const {validPosition,lastColumn}=require('./rowReferences');
+    return report?.operation===plan.operation && report.sheetName===plan.sheetName &&
+      validPosition(plan.beforeColumn,plan.count,lastColumn) && report.beforeColumn===plan.beforeColumn &&
+      report.insertedColumns===plan.count && report.checkedSheets===1 && report.changed===1 &&
+      report.columnMappingVerified===true && Number.isSafeInteger(report.verifiedFormulas) && report.verifiedFormulas>=0;
+  }
   if (plan?.operation==='insert_rows') return report?.operation===plan.operation && report.sheetName===plan.sheetName &&
     require('./rowReferences').validPosition(plan.beforeRow,plan.count) && report.beforeRow===plan.beforeRow &&
     report.insertedRows===plan.count && report.checkedSheets===1 && report.changed===1 &&

@@ -1,1 +1,1 @@
-module.exports = require('./rowEdit')('delete_rows');
+module.exports = require('./gridEdit')('delete_rows');

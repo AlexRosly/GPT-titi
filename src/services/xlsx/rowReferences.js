@@ -29,7 +29,7 @@ function gridReferences(book,target,first,count,deleting,columns) {
     if (n+count>limit) throw fail(columns?'XLSX_COLUMN_OVERFLOW':'XLSX_INSERT_OVERFLOW');
     return n+count;
   }
-  // Intersection with surviving rows is taken before rewriting either endpoint.
+  // Intersection with surviving coordinates is taken before rewriting either endpoint.
   // This also preserves the original orientation of a descending reference.
   function span(a,b) {
     if (!deleting) return [shift(a),shift(b)];
@@ -46,9 +46,10 @@ function gridReferences(book,target,first,count,deleting,columns) {
     const references=[], edits=[];
     try {
       formula.parse(text,0,0,false,(sheet,n,at,length,start,rangeEnd,col)=>{
+        const end=at+length;
         const point=columns
-          ? {sheet:sheet??owner,start,n:col.number,at:col.at,length:col.letters.length,letters:col.letters}
-          : {sheet:sheet??owner,start,n,at,length};
+          ? {sheet:sheet??owner,start,end,n:col.number,at:col.at,length:col.letters.length,letters:col.letters}
+          : {sheet:sheet??owner,start,end,n,at,length};
         if (rangeEnd) references.at(-1).push(point);
         else references.push([point]);
       },deleting || columns);
@@ -61,7 +62,7 @@ function gridReferences(book,target,first,count,deleting,columns) {
       if (!onTarget(from.sheet)) continue;
       const bounds=span(from.n,to.n);
       if (!bounds) {
-        edits.push({at:from.start,length:to.at+to.length-from.start,value:lostReference});
+        edits.push({at:from.start,length:to.end-from.start,value:lostReference});
       } else for (const [i,p] of points.entries()) {
         if (p.n!==bounds[i]) edits.push({at:p.at,length:p.length,value:columns?columnLetters(bounds[i],p.letters):String(bounds[i])});
       }
@@ -133,14 +134,14 @@ function gridReferences(book,target,first,count,deleting,columns) {
     return deleting?n-Math.min(count,n-first+1):shift(n);
   }
   return {row:columns?n=>n:shift, column:columns?shift:n=>n, expression,areas,
-    frozenBoundary:frozen,deleting,columns,lostReference};
+    span,frozenBoundary:frozen,deleting,columns,lostReference};
 }
 
 function rowReferences(book,target,first,count,deleting=false) {
   return gridReferences(book,target,first,count,deleting,false);
 }
 
-function columnReferences(book,target,first,count) {
-  return gridReferences(book,target,first,count,false,true);
+function columnReferences(book,target,first,count,deleting=false) {
+  return gridReferences(book,target,first,count,deleting,true);
 }
 module.exports={rowReferences,columnReferences,validPosition,lastColumn,unsupported};

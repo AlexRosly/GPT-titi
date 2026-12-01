@@ -44,7 +44,7 @@ function calculateCaches(book,allowRefError) {
 }
 
 function verifyCells(original,output,target,refs,calculation) {
-  let verifiedFormulas=0, removedStoredRows=0, referenceErrorFormulas=0;
+  let verifiedFormulas=0, removedStoredRows=0, removedStoredCells=0, referenceErrorFormulas=0;
   if (original.sheets.length!==output.sheets.length) invalid();
   for (const [i,info] of original.sheets.entries()) {
     if (info.name!==output.sheets[i].name || info.path!==output.sheets[i].path) invalid();
@@ -58,9 +58,11 @@ function verifyCells(original,output,target,refs,calculation) {
       if (row?.r!==newRow) invalid();
       const source=engine.cells(original,before.xml.slice(old.start,old.end),old.r,before.shared);
       const saved=engine.cells(output,after.xml.slice(row.start,row.end),row.r,after.shared);
-      if (source.size!==saved.size) invalid();
+      let kept=0;
       for (const [column,cell] of source) {
         const mappedColumn=info.path===target.path?refs.column(column):column;
+        if (mappedColumn===null) { removedStoredCells++; continue; }
+        kept++;
         const result=saved.get(mappedColumn);
         if (!result || cell.style!==result.style || cell.formula!==result.formula) invalid();
         if (cell.formula) {
@@ -73,16 +75,18 @@ function verifyCells(original,output,target,refs,calculation) {
           verifiedFormulas++;
         } else if (result.type!==cell.type || result.value!==cell.value) invalid();
       }
+      if (kept!==saved.size) invalid();
     }
     if (index!==after.rows.length) invalid();
   }
-  return {verifiedFormulas,removedStoredRows,referenceErrorFormulas};
+  return {verifiedFormulas,removedStoredRows,removedStoredCells,referenceErrorFormulas};
 }
 
 module.exports = function gridAdapter(operation) {
-  const deleting=operation==='delete_rows', columns=operation==='insert_columns';
-  const field=columns?'beforeColumn':deleting?'firstRow':'beforeRow';
-  const invalidPosition=columns?'XLSX_COLUMN_POSITION':deleting?'XLSX_DELETE_POSITION':'XLSX_INSERT_POSITION';
+  const field=require('./policy').structureFor({operation}).field;
+  const deleting=field.startsWith('first'), columns=field.endsWith('Column');
+  const invalidPosition=columns && deleting?'XLSX_DELETE_COLUMN_POSITION':
+    columns?'XLSX_COLUMN_POSITION':deleting?'XLSX_DELETE_POSITION':'XLSX_INSERT_POSITION';
   const limit=columns?lastColumn:undefined;
   const checkpoint=args=>JSON.stringify([operation,args.sourceChecksum,args.sheetName,args[field],args.count]);
   function* chunks(book,args,selection,cursor=0) {
@@ -96,7 +100,7 @@ module.exports = function gridAdapter(operation) {
     const saved=records?.[0], payload=checkpoint(args);
     if (records?.length!==1 || saved?.cursor!==0 || saved.processed!==1 || saved.total!==1 ||
         saved.matched!==1 || saved.changed!==1 || saved.xml!==payload || saved.hash!==engine.hash(payload)) checkpointError();
-    const refs=columns?columnReferences(book,target.name,first,args.count):rowReferences(book,target.name,first,args.count,deleting);
+    const refs=columns?columnReferences(book,target.name,first,args.count,deleting):rowReferences(book,target.name,first,args.count,deleting);
     const stats={updatedCellFormulas:0};
     let parts;
     try {
@@ -106,11 +110,15 @@ module.exports = function gridAdapter(operation) {
       throw error;
     }
     const calculation=calculateCaches({...book,parts},deleting || columns);
-    if (deleting) require('./deleteRowStrings').compactSharedStrings(book,parts,target,refs);
+    if (deleting) require('./gridDeleteStrings').compactSharedStrings(book,parts,target,refs);
     const {buffer,verified}=await engine.writeVerified(parts);
-    const {verifiedFormulas,removedStoredRows,referenceErrorFormulas}=verifyCells(book,verified,target,refs,calculation);
-    const action=deleting?{firstRow:first,deletedRows:args.count,removedStoredRows,referenceErrorFormulas}
-      :columns?{beforeColumn:first,insertedColumns:args.count}:{beforeRow:first,insertedRows:args.count};
+    const {verifiedFormulas,removedStoredRows,removedStoredCells,referenceErrorFormulas}=verifyCells(book,verified,target,refs,calculation);
+    const action={[field]:first};
+    if (deleting) {
+      action.referenceErrorFormulas=referenceErrorFormulas;
+      if (columns) Object.assign(action,{deletedColumns:args.count,removedStoredCells});
+      else Object.assign(action,{deletedRows:args.count,removedStoredRows});
+    } else action[columns?'insertedColumns':'insertedRows']=args.count;
     return {buffer,report:{version:1,operation,sheetName:args.sheetName,...action,
       checkedSheets:1,sheetCount:book.sheets.length,verifiedFormulas,...stats,
       sourceChecksum:book.checksum,resultChecksum:engine.hash(buffer),matched:1,changed:1,chunks:1,

@@ -6,7 +6,7 @@ const label = /^\s*(?:(?:із назвою|з назвою|під назвою|�
 const title = /^(?:«([^»]+)»|“([^”]+)”|„([^”]+)”|"([^"]+)"|'((?:[^']|'')+)'|([\p{L}\p{N}_-]+))/u;
 const endPosition = /^(?:\s+(?:[ву] (?:кінець|кінці)|наприкінці|в конец|в конце|at the end(?: of)?|to the end(?: of)?|na ko[nń](?:cu|iec))(?:\s+(?:цієї книги|книги|the workbook|the spreadsheet|skoroszytu))?)/iu;
 const inWorkbook = /^\s+(?:у|в|до|in|to|w)\s+(?:(?:файлі|файл|книзі|книгу|книге|the file|the workbook|pliku)\s+)?(?:«[^»]+\.xlsx»|"[^"]+\.xlsx"|[\p{L}\p{N}_().-]+\.xlsx)(?=\s|[,.!?]|$)/iu;
-const copyRequest = /^(?:[\s,.!?—-]*(?:(?:і|й|та|и|and|i)\s+)?(?:поверни|поверніть|збережи|верни|верните|сохрани|return|save|zwróć|zapisz)\s+(?:(?:мені|мне|the|a|an|updated|edited|оновлену|оновлений|обновлённую|обновленную|нову|новый|excel|xlsx|zaktualizowaną)\s+)*(?:копію|копию|книгу|файл|copy|workbook|file|kopię)(?:\s+xlsx)?(?:\s+(?:as|named|під назвою|з назвою|как|jako)\s+(?:«[^»]+\.xlsx»|"[^"]+\.xlsx"|[\p{L}\p{N}_().-]+\.xlsx))?[\s.!?]*)?$/iu;
+const copyRequest = /^(?:[\s,.!?—-]*(?:(?:і|й|та|и|and|i)\s+)?(?:поверни|поверніть|збережи|верни|верните|сохрани|return|save|zwróć|zapisz)\s+(?:(?:мені|мне|the|a|an|updated|edited|оновлену|оновлений|обновлённую|обновленную|нову|новый|excel|xlsx|zaktualizowaną)\s+)*(?:копію|копию|книгу|файл|copy|workbook|file|kopię)(?:\s+xlsx)?(?:\s+(?:as|named|під назвою|з назвою|как|jako)\s+(?<filename>«[^»]+\.xlsx»|"[^"]+\.xlsx"|[\p{L}\p{N}_().-]+\.xlsx))?[\s.!?]*)?$/iu;
 
 const renameCommand = /(?<![\p{L}\p{N}_])(?:перейменуй(?:те)?\s+(?:аркуш|лист)|змін(?:и|іть)\s+назву\s+аркуша|переименуй(?:те)?\s+лист|rename\s+(?:the\s+)?(?:worksheet|sheet|tab)|change\s+the\s+name\s+of\s+(?:the\s+)?(?:worksheet|sheet|tab)|zmień\s+nazwę\s+arkusza)(?![\p{L}\p{N}_])\s*/iu;
 const duplicateCommand = /(?<![\p{L}\p{N}_])(?:скопіюй(?:те)?\s+(?:аркуш|лист)|продублюй(?:те)?\s+(?:аркуш|лист)|(?:створи|створіть)\s+копію\s+аркуша|скопируй(?:те)?\s+лист|(?:copy|duplicate)\s+(?:the\s+)?(?:entire\s+)?(?:worksheet|sheet|tab)|(?:zduplikuj|skopiuj)\s+arkusz)(?![\p{L}\p{N}_])\s*/iu;
@@ -24,6 +24,8 @@ const beforeColumn = /^\s+(?:перед\s+(?:стовпцем|стовпчико
 const sheetLocation = /(?<![\p{L}\p{N}_])(?:на\s+(?:аркуші|листі|листе|arkuszu)|(?:on|in)\s+(?:the\s+)?(?:sheet|worksheet|tab)|w\s+arkuszu|na\s+arkuszu)\s+/iu;
 const beforeRow = /^\s+(?:(?:перед|над)\s+(?:рядком|строкой)|(?:before|above)\s+row|przed\s+wierszem)\s+(\d+)(?![\p{L}\p{N}_]|\.\d)/iu;
 const deleteCommand = /(?<![\p{L}\p{N}_])(?:видали|видаліть|вилучи|вилучіть|удали(?:те)?|delete|remove|usuń)\s+(?:(?:the|entire|цілі|цілий|całe)\s+)*(?:рядок|рядки|рядків|строки|строку|rows?|wiersze|wiersz)(?![\p{L}\p{N}_])/iu;
+const deleteColumnsCommand = /(?<![\p{L}\p{N}_])(?:видали|видаліть|вилучи|вилучіть|удали(?:те)?|delete|remove|usuń)\s+(?:(?:the|entire|цілі|цілий|całe)\s+)*(?:стовп(?:ець|ці|ців|чик(?:и|ів)?)|колон(?:к[уи]|ок)|столб(?:ец|ца|цы|цов)|columns?|kolumn(?:ę|y)?)(?![\p{L}\p{N}_])/iu;
+const deletedColumnRange = /^\s+(?:(?:з|від|с|from|od)\s+)?(\$?[a-z]{1,3}|\d+)(?:\s*(?:[-:–—]|по|до|through|to|do)\s*(\$?[a-z]{1,3}|\d+))?(?:\s+(?:включно|включительно|inclusive|włącznie))?(?=$|[\s,.!?])(?![.,]\d)/iu;
 const deletedRange = /^\s+(?:(?:з|від|с|from|od)\s+)?(?:№\s*)?(\d+)(?:\s*(?:[-:–—]|по|до|through|to|do)\s*(\d+))?(?:\s+(?:включно|включительно|inclusive|włącznie))?(?=$|[\s,.!?])(?![.,]\d)/iu;
 const separator = /^\s+(?:на|в|у|to|as|na)\s+/iu;
 const extraEdit = /(?:^|\s)(?:зміни|заміни|видали|видаліть|вилучи|вилучіть|перейменуй|заповни|додай|измени|измените|удали(?:те)?|добавь|change|delete|remove|rename|fill|set|insert|replace|add|zmień|usuń)\s/iu;
@@ -39,13 +41,21 @@ function readTitle(tail) {
   const value = hit[5] === undefined ? hit.slice(1).find(v=>v!==undefined) : hit[5].replace(/''/g,"'");
   return {value,rest:tail.slice(hit[0].length)};
 }
+function columnIndex(label) {
+  if (!label || /^\d+$/u.test(label)) return Number(label);
+  try { return require('./policy').column(label.toUpperCase()); }
+  catch { return NaN; }
+}
+
 function matchGrid(message,action,operation) {
-  const deleting=operation==='delete_rows', columns=operation==='insert_columns';
+  const field=require('./policy').structureFor({operation}).field;
+  const deleting=field.startsWith('first'), columns=field.endsWith('Column');
   let prefix=message.slice(0,action.index), tail=message.slice(action.index+action[0].length);
   if (!isInstruction(prefix)) return {ignored:true};
-  const position=(columns?beforeColumn:deleting?deletedRange:beforeRow).exec(tail);
+  const location=deleting?(columns?deletedColumnRange:deletedRange):(columns?beforeColumn:beforeRow);
+  const position=location.exec(tail);
   if (position) tail=tail.slice(position[0].length);
-  const invalidScope=columns?'XLSX_COLUMN_SCOPE':deleting?'XLSX_DELETE_SCOPE':'XLSX_INSERT_SCOPE';
+  const invalidScope=columns && deleting?'XLSX_DELETE_COLUMN_SCOPE':columns?'XLSX_COLUMN_SCOPE':deleting?'XLSX_DELETE_SCOPE':'XLSX_INSERT_SCOPE';
   const leading=sheetLocation.exec(prefix), trailing=sheetLocation.exec(tail);
   let sheetName, error;
   if (leading) {
@@ -65,18 +75,21 @@ function matchGrid(message,action,operation) {
   if ((columns || deleting) && /(?<![\p{L}\p{N}_])(?:якщо|якби|поясни|опиши|приклад|змоделюй|если|объясни|пример|if|unless|explain|example|simulate|jeśli|gdyby|przykład)(?![\p{L}\p{N}_])/iu.test(prefix)) return {ignored:true};
   const raw=(action[1]||'1').toLowerCase();
   const {validPosition,lastColumn}=require('./rowReferences');
-  let first=Number(position?.[1]);
-  if (columns) {
-    const label=position?.slice(1).find(value=>value!==undefined);
-    try { first=label && !/^\d+$/u.test(label)?require('./policy').column(label.toUpperCase()):Number(label); }
-    catch { first=NaN; }
-  }
-  const count=deleting?Number(position?.[2]??first)-first+1:numbers[raw]??Number(raw);
+  const parseIndex=columns?columnIndex:Number;
+  const label=columns && !deleting?position?.slice(1).find(value=>value!==undefined):position?.[1];
+  const first=parseIndex(label);
+  const count=deleting?parseIndex(position?.[2]??label)-first+1:numbers[raw]??Number(raw);
   if (!validSheetName(sheetName) || !validPosition(first,count,columns?lastColumn:undefined))
-    error=columns?'XLSX_COLUMN_POSITION':deleting?'XLSX_DELETE_POSITION':'XLSX_INSERT_POSITION';
+    error=columns && deleting?'XLSX_DELETE_COLUMN_POSITION':columns?'XLSX_COLUMN_POSITION':deleting?'XLSX_DELETE_POSITION':'XLSX_INSERT_POSITION';
   else if (extraEdit.test(prefix) || otherWorkbook.test(prefix) || !copyRequest.test(suffix) && !/^[.!?]*$/u.test(suffix)) error=invalidScope;
-  const field=columns?'beforeColumn':deleting?'firstRow':'beforeRow';
   const plan={operation,sheetName,[field]:first,count};
+  if (!error && operation==='delete_columns') {
+    const name=copyRequest.exec(suffix)?.groups?.filename;
+    if (name) {
+      try { plan.requestedFilename=require('../files/validation').safeName(name.replace(/^[«"]|[»"]$/gu,'')); }
+      catch { error=invalidScope; }
+    }
+  }
   return {action,plan,sourceText:prefix+' '+tail.split(returnVerb,1)[0],error};
 }
 function matchMove(message,action) {
@@ -126,11 +139,13 @@ function match(message) {
   const insert = insertCommand.exec(message);
   const columns = insertColumnsCommand.exec(message);
   const remove = deleteCommand.exec(message);
-  const first = [action,rename,duplicate,move,insert,columns].filter(Boolean).sort((a,b)=>a.index-b.index)[0];
+  const removeColumns = deleteColumnsCommand.exec(message);
+  const first = [action,rename,duplicate,move,insert,columns,removeColumns].filter(Boolean).sort((a,b)=>a.index-b.index)[0];
   // Without a row number a preceding verb may be part of a compound request
   // already handled by an existing action's scope check.
   if (remove && (!first || remove.index<first.index && deletedRange.test(message.slice(remove.index+remove[0].length))))
     return matchGrid(message,remove,'delete_rows');
+  if (removeColumns && first===removeColumns) return matchGrid(message,removeColumns,'delete_columns');
   if (columns && first===columns) return matchGrid(message,columns,'insert_columns');
   if (insert && first===insert) return matchGrid(message,insert,'insert_rows');
   if (move && first===move) return matchMove(message,move);

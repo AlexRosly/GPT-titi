@@ -674,6 +674,31 @@ for (const apiMode of ['chat_completions','responses']) {
     assert.deepEqual(columnBook.getWorksheet('Підсумок').getCell('B2').value,{formula:"SUM('Витрати листопада'!E2:E2)",result:13.5});
     assert.deepEqual(columnBook.getWorksheet('Копія листопада').getCell('D3').value,{formula:'ROUND(B3*C3,2)',result:13.5});
     assert.deepEqual((await store.read(user.id,deleted.file.id)).buffer,deleted.buffer);
+
+    editTool='delete_xlsx_columns';
+    const removalChat=useAttachment?columnChat:await models.ChatConversation.create({user:user.id,modelId});
+    const removalFiles=useAttachment?[]:[{fileId:columnCopy.file.id,storage:'private'}];
+    const outputName='GPTiti_delete_columns_test.xlsx';
+    const request='На аркуші «Витрати листопада» видали стовпець C й поверни файл під назвою GPTiti_delete_columns_test.xlsx.';
+    structuralSteps(columnCopy,'name-from-model.xlsx');
+    const removalId=await send(request,undefined,removalFiles,removalChat);
+    const removalTurn=await models.ChatTurn.findOne({turnId:removalId});
+    assert.deepEqual(removalTurn.xlsxEditPlan,{sourceFileId:columnCopy.file.id,sourceChecksum:columnCopy.file.checksum,
+      operation:'delete_columns',sheetName:'Витрати листопада',firstColumn:3,count:1,requestedFilename:outputName});
+    const removalJob=await Job.findOne({turn:removalTurn._id});
+    assert.equal(removalJob.adapter,'xlsx-delete-columns-v1');
+    assert.equal(removalJob.plan.filename,outputName);
+    await queue.runOnce();
+    await worker.recoverExpired();
+    await worker.recoverExpired();
+    const restored=await attachment(removalId), restoredBook=engine.load(restored.buffer), expected=engine.load(deleted.buffer);
+    assert.equal(restored.file.originalName,outputName);
+    assert.equal(restored.file.documentEdit.sourceFileId,columnCopy.file.id);
+    assert.equal(restored.file.documentEdit.deletedColumns,1);
+    assert.equal(restored.file.documentEdit.verifiedFormulas,4);
+    assert.equal(restored.file.documentEdit.referenceErrorFormulas,0);
+    assert.deepEqual(restoredBook.parts,expected.parts);
+    assert.deepEqual((await store.read(user.id,columnCopy.file.id)).buffer,columnCopy.buffer);
     assert.equal(steps.length,0);
   });
 }

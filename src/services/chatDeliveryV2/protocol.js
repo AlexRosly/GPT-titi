@@ -97,6 +97,8 @@ const CODES = {
   XLSX_COPY_SCOPE: ["Request a copy of one worksheet at the end of the same workbook.", false],
   XLSX_MOVE_POSITION: ["Specify the worksheet to move and its destination: first, last, before or after a named worksheet.", false],
   XLSX_MOVE_SCOPE: ["Request one worksheet move within the same workbook. Give the sheet name and its destination.", false],
+  XLSX_DELETE_COLUMN_POSITION: ["Specify a worksheet and a column or contiguous column range from A to XFD.", false],
+  XLSX_DELETE_COLUMN_SCOPE: ["Request a single contiguous interval of whole columns on one worksheet.", false],
   XLSX_COLUMN_POSITION: ["Specify a worksheet, a positive column count and a column from A to XFD to insert before.", false],
   XLSX_COLUMN_SCOPE: ["Request one insertion of whole blank columns on a named worksheet.", false],
   XLSX_INSERT_POSITION: ["Specify a worksheet, a positive number of blank rows and the row number to insert before.", false],

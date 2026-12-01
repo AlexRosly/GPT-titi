@@ -15,6 +15,13 @@ function excelSummary(r) {
   return changed + skipped + verified + ` Cleared cached results for ${calculation.unverifiedCount} formulas requiring native calculation, including ${pending}. Open the copy in Excel, run a full recalculation and save it to refresh these results.`;
 }
 const sheetSummaries = new Map([
+  ['xlsx-delete-columns-v1',{count:'checkedSheets',text:r=>{
+    const {colName}=require('../xlsx/formula');
+    const first=colName(r.firstColumn), last=colName(r.firstColumn+r.deletedColumns-1);
+    const scope=r.deletedColumns===1?'стовпець '+first:'стовпці '+first+'–'+last;
+    const errors=r.referenceErrorFormulas?' Формул із результатом #REF! — '+r.referenceErrorFormulas+'.':'';
+    return 'На аркуші «'+r.sheetName+'» видалено '+scope+'. Перевірено результатів формул у книзі — '+r.verifiedFormulas+'.'+errors;
+  }}],
   ['xlsx-insert-columns-v1',{count:'checkedSheets',text:r=>{
     const column=require('../xlsx/formula').colName(r.beforeColumn);
     return 'На аркуші «'+r.sheetName+'» перед стовпцем '+column+' вставлено порожніх стовпців — '+r.insertedColumns+

@@ -3,7 +3,7 @@ const engine = require('./engine');
 const {main,rel,docRel,attr,metadata,children,attribute,change,checkProtection} = require('./structureXml');
 const {unsupported} = require('./rowReferences');
 const {fail} = require('../files/validation');
-const deletion = require('./deleteRowParts');
+const deletion = require('./gridDeleteParts');
 const {range} = require('./policy');
 
 const wbPath='xl/workbook.xml';
@@ -70,20 +70,26 @@ function updateColumnMetadata(node,set,refs,first,filter) {
   if (name==='col') {
     const low=Number(attr(node,'min')), high=Number(attr(node,'max'));
     if (low>high) unsupported();
-    set('min',String(refs.column(low)));
-    set('max',String(refs.column(high)));
+    const bounds=refs.span(low,high);
+    if (!bounds) unsupported();
+    set('min',String(bounds[0]));
+    set('max',String(bounds[1]));
   } else if (name==='row' && attr(node,'spans')!==undefined) {
-    const spans=attr(node,'spans').replace(/\S+/gu,pair=>{
+    const spans=[];
+    for (const pair of attr(node,'spans').trim().split(/\s+/u)) {
       const match=/^(\d+):(\d+)$/u.exec(pair);
       if (!match || Number(match[1])>Number(match[2])) unsupported();
-      return refs.column(Number(match[1]))+':'+refs.column(Number(match[2]));
-    });
-    set('spans',spans);
+      const bounds=refs.span(Number(match[1]),Number(match[2]));
+      if (bounds) spans.push(bounds.join(':'));
+    }
+    set('spans',spans.length?spans.join(' '):null);
   } else if (name==='filterColumn') {
     const id=Number(attr(node,'colId'));
     if (!filter || !Number.isSafeInteger(id) || id<0 || filter.c1+id>filter.c2) unsupported();
-    set('colId',String(refs.column(filter.c1+id)-refs.column(filter.c1)));
-  } else if (name==='table') {
+    const bounds=refs.span(filter.c1,filter.c2), field=refs.column(filter.c1+id);
+    if (!bounds || field===null) unsupported();
+    set('colId',String(field-bounds[0]));
+  } else if (name==='table' && !refs.deleting) {
     const bounds=range(attr(node,'ref'));
     // A table requires a unique header and a tableColumn record for each field.
     // A blank whole-column operation can move a table intact at either edge.

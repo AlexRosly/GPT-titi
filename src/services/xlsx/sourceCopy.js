@@ -34,7 +34,7 @@ function chooseSource(message, attached, prior) {
   const mentionsFilename = /\.xlsx(?![\p{L}\p{N}_])/u.test(sourceText);
   const attachmentContext = latestAttachments.length && latestAttachments.every(isWorkbook) && (attached.length || copy.test(text) || structure);
   const sheetInstruction=['rename_sheet','copy_sheet','move_sheet'].includes(structure?.plan.operation) ||
-    ['insert_rows','delete_rows','insert_columns'].includes(structure?.plan.operation) && Boolean(structure.plan.sheetName);
+    require('./policy').structureFor(structure?.plan)?.field && Boolean(structure.plan.sheetName);
   if (!sheetInstruction && !mentionsFilename && !workbook.test(text) && !attachmentContext) return null;
   // A new attachment takes precedence. An explicit older basename can select an earlier turn.
   const named = group => group.filter(f => {
@@ -129,8 +129,17 @@ function unverified(turn, reason = 'XLSX_COPY_UNVERIFIED') {
     XLSX_DELETE_MERGE_ANCHOR:'Виділення стирає верхню клітинку об’єднання, частина якого залишається на аркуші.',
     XLSX_DELETE_DEPENDENCY:'Книга містить формулу або об’єкт, для якого редактор не зміг перевірити видалення рядків.',
   };
+  const deleteColumnMessages = {
+    XLSX_SHEET_NOT_FOUND:'У книзі немає вказаного аркуша.',
+    XLSX_WORKBOOK_PROTECTED:'Книга або аркуш захищені від структурних змін.',
+    XLSX_DELETE_ENTIRE_TABLE:'Вибрані стовпці охоплюють усю структуровану таблицю. Для видалення таблиці потрібна окрема операція.',
+    XLSX_DELETE_MERGE_ANCHOR:'Вибрані стовпці містять основну клітинку об’єднання, частина якого залишається на аркуші.',
+    XLSX_DELETE_DEPENDENCY:'Редактор не зміг перевірити зсув стовпців для однієї з формул або об’єктів книги.',
+  };
   const text = reason === 'USER_CANCELLED' ? 'Редагування книги зупинено.' : turn.xlsxEditPlan?.operation==='delete_rows'
     ? deleteMessages[reason] || 'Редактор не підтвердив результат видалення рядків. Оновлену копію не видано.'
+    : turn.xlsxEditPlan?.operation === 'delete_columns'
+    ? deleteColumnMessages[reason] || 'Редактор не підтвердив видалення стовпців у готовій копії.'
     : turn.xlsxEditPlan?.operation === 'insert_columns'
     ? columnMessages[reason] || 'Редактор не підтвердив вставлення стовпців і перерахунок книги. Оновлену копію не видано.'
     : turn.xlsxEditPlan?.operation === 'insert_rows'
@@ -154,12 +163,15 @@ function matchesStructure(plan, report) {
     report.removedStoredRows>=0 && report.removedStoredRows<=plan.count && report.checkedSheets===1 && report.changed===1 &&
     report.rowMappingVerified===true && Number.isSafeInteger(report.verifiedFormulas) && report.verifiedFormulas>=0 &&
     Number.isSafeInteger(report.referenceErrorFormulas) && report.referenceErrorFormulas>=0 && report.referenceErrorFormulas<=report.verifiedFormulas;
-  if (plan?.operation==='insert_columns') {
+  if (plan?.operation==='insert_columns' || plan?.operation==='delete_columns') {
     const {validPosition,lastColumn}=require('./rowReferences');
-    return report?.operation===plan.operation && report.sheetName===plan.sheetName &&
-      validPosition(plan.beforeColumn,plan.count,lastColumn) && report.beforeColumn===plan.beforeColumn &&
-      report.insertedColumns===plan.count && report.checkedSheets===1 && report.changed===1 &&
-      report.columnMappingVerified===true && Number.isSafeInteger(report.verifiedFormulas) && report.verifiedFormulas>=0;
+    const deleting=plan.operation==='delete_columns', field=deleting?'firstColumn':'beforeColumn';
+    if (report?.operation!==plan.operation || report.sheetName!==plan.sheetName || !validPosition(plan[field],plan.count,lastColumn) ||
+        report[field]!==plan[field] || report.checkedSheets!==1 || report.changed!==1 || report.columnMappingVerified!==true ||
+        !Number.isSafeInteger(report.verifiedFormulas) || report.verifiedFormulas<0) return false;
+    if (!deleting) return report.insertedColumns===plan.count;
+    return report.deletedColumns===plan.count && Number.isSafeInteger(report.removedStoredCells) && report.removedStoredCells>=0 &&
+      Number.isSafeInteger(report.referenceErrorFormulas) && report.referenceErrorFormulas>=0 && report.referenceErrorFormulas<=report.verifiedFormulas;
   }
   if (plan?.operation==='insert_rows') return report?.operation===plan.operation && report.sheetName===plan.sheetName &&
     require('./rowReferences').validPosition(plan.beforeRow,plan.count) && report.beforeRow===plan.beforeRow &&
@@ -204,8 +216,9 @@ function publication(turn) {
 
 function matchesFile(turn, file) {
   const edit = file?.documentEdit, report = turn.computeState.documentJob.report;
+  const filename=turn.outputFile?.filename || turn.xlsxEditPlan?.requestedFilename;
   return Boolean(file && file.resultKey === `${turn.turnId}:${turn.attempt}:compute:document-job` &&
-    file.mimetype === require('../files/office').mimes.xlsx && (!turn.outputFile || file.originalName === turn.outputFile.filename) &&
+    file.mimetype === require('../files/office').mimes.xlsx && (!filename || file.originalName === filename) &&
     edit?.sourceFileId === turn.xlsxEditPlan.sourceFileId && edit.sourceChecksum === turn.xlsxEditPlan.sourceChecksum &&
     edit.structuralChecksPassed === true && edit.otherPartsByteIdentical === true &&
     matchesStructure(turn.xlsxEditPlan,edit) &&

@@ -1,25 +1,26 @@
 // Shared-string indexes are workbook-wide. Remove entries orphaned by the deletion,
 // preserve the rich XML of surviving entries, and reindex users on every worksheet.
 const engine=require('./engine');
+const {range}=require('./policy');
 const {main,attr,attribute,change}=require('./structureXml');
 const {fail}=require('../files/validation');
 const invalid=()=>{throw fail('XLSX_STRUCTURE_METADATA');};
 const part='xl/sharedStrings.xml';
 
 function stringCells(xml,visit) {
-  let row, shared=false, value;
+  let row, ref, shared=false, value;
   engine.parse(xml,{
     open(node,start,end) {
       if (node.uri!==main) return;
       if (node.local==='row') row=Number(attr(node,'r'));
-      if (node.local==='c') shared=attr(node,'t')==='s';
+      if (node.local==='c') { shared=attr(node,'t')==='s'; ref=attr(node,'r'); }
       if (shared && node.local==='v') value={name:node.name,start:end,text:''};
     },
     text(t) { if (value) value.text+=t; },
     close(name,end) {
       if (name===value?.name) {
         if (!/^\d+$/.test(value.text)) invalid();
-        visit(Number(value.text),row,value.start,xml.lastIndexOf('</',end-1));
+        visit(Number(value.text),row,value.start,xml.lastIndexOf('</',end-1),ref);
         value=null;
       }
       if (name.split(':').at(-1)==='c') shared=false;
@@ -30,8 +31,9 @@ function stringCells(xml,visit) {
 function compactSharedStrings(book,parts,target,refs) {
   if (!parts.has(part)) return;
   const erased=new Set(), size=book.strings.length;
-  stringCells(engine.xmlOf(book.parts,target.path),(id,row)=>{
-    if (refs.row(row)===null) { if (id>=size) invalid(); erased.add(id); }
+  stringCells(engine.xmlOf(book.parts,target.path),(id,row,start,end,ref)=>{
+    const erasedCell=refs.columns?refs.column(range(ref).c1)===null:refs.row(row)===null;
+    if (erasedCell) { if (id>=size) invalid(); erased.add(id); }
   });
   if (!erased.size) return;
   let count=0;

@@ -9,7 +9,7 @@ async function run({turn,token,model,call,available,signal,completionAllowed}){
  const file=await store.owned(turn.user,args.fileId);if(!/\.xlsx$/i.test(file.originalName)||file.size>policy.limits.inputBytes)throw fail('XLSX_FILE_LIMIT');
  if(turn.xlsxEditPlan && file.checksum!==turn.xlsxEditPlan.sourceChecksum)throw fail('XLSX_SOURCE_CHANGED');
  if(call.function.name!=='inspect_xlsx'){
-  if(turn.xlsxEditPlan && turn.outputFile)args.filename=turn.outputFile.filename;
+  if(turn.xlsxEditPlan) args.filename=turn.outputFile?.filename || turn.xlsxEditPlan.requestedFilename || args.filename;
   if(!completionAllowed)throw fail('XLSX_TERMINAL_ACTION_REQUIRED');
   const selection=structure?turn.computeState.xlsxWorkbookInspection:turn.computeState.xlsxSelections?.[args.selectionId];
   if(!selection||selection.fileId!==args.fileId||selection.sourceChecksum!==args.sourceChecksum||file.checksum!==args.sourceChecksum)throw fail('XLSX_INSPECTION_REQUIRED');
@@ -17,16 +17,8 @@ async function run({turn,token,model,call,available,signal,completionAllowed}){
   if(structure){
    args.sheetName=turn.xlsxEditPlan.sheetName;
    if(turn.xlsxEditPlan.fromSheet!==undefined)args.fromSheet=turn.xlsxEditPlan.fromSheet;
-   if(turn.xlsxEditPlan.operation==='insert_columns'){
-    args.beforeColumn=turn.xlsxEditPlan.beforeColumn;
-    args.count=turn.xlsxEditPlan.count;
-   }
-   if(turn.xlsxEditPlan.operation==='insert_rows'){
-    args.beforeRow=turn.xlsxEditPlan.beforeRow;
-    args.count=turn.xlsxEditPlan.count;
-   }
-   if(turn.xlsxEditPlan.operation==='delete_rows'){
-    args.firstRow=turn.xlsxEditPlan.firstRow;
+   if(structure.field){
+    args[structure.field]=turn.xlsxEditPlan[structure.field];
     args.count=turn.xlsxEditPlan.count;
    }
    if(turn.xlsxEditPlan.operation==='move_sheet'){

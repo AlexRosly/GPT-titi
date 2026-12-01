@@ -76,11 +76,14 @@ async function publish(job,token,keys,output,errorCode=null){
     format.processed(output.report)!==saved.total||output.report.chunks!==saved.chunks||adapters.get(job.adapter).hash(Buffer.from(output.buffer))!==output.report.resultChecksum)throw fail(format.verificationFailed);
    const structure=require('../xlsx/policy').structureFor(current.xlsxEditPlan);
    if (structure || adapters.isSheetStructure(job.adapter)) {
+    const filename=current.outputFile?.filename || current.xlsxEditPlan?.requestedFilename;
     if (structure?.adapter!==job.adapter || current.xlsxEditPlan.sourceFileId!==String(job.sourceFile) ||
         current.xlsxEditPlan.sourceChecksum!==job.sourceChecksum || current.xlsxEditPlan.sheetName!==job.plan.sheetName ||
         current.xlsxEditPlan.fromSheet!==job.plan.fromSheet || current.xlsxEditPlan.position!==job.plan.position ||
         current.xlsxEditPlan.relativeTo!==job.plan.relativeTo || current.xlsxEditPlan.beforeRow!==job.plan.beforeRow ||
-        current.xlsxEditPlan.beforeColumn!==job.plan.beforeColumn || current.xlsxEditPlan.firstRow!==job.plan.firstRow || current.xlsxEditPlan.count!==job.plan.count ||
+        current.xlsxEditPlan.firstColumn!==job.plan.firstColumn || current.xlsxEditPlan.beforeColumn!==job.plan.beforeColumn ||
+        current.xlsxEditPlan.firstRow!==job.plan.firstRow || current.xlsxEditPlan.count!==job.plan.count ||
+        (filename && filename!==job.plan.filename) ||
         !require('../xlsx/sourceCopy').matchesStructure(current.xlsxEditPlan,output.report))
      throw fail(format.verificationFailed);
    }

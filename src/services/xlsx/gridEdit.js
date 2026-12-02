@@ -20,29 +20,6 @@ function targetSheet(book,args,selection,first,invalidPosition,limit) {
   if (!sheet) throw fail('XLSX_SHEET_NOT_FOUND');
   return sheet;
 }
-function calculateCaches(book,allowRefError) {
-  // This uses the same numeric evaluator as formula edits. Calculate across all tabs,
-  // including dependencies whose text did not change, without trusting input caches.
-  const plan=formulaEdit.build(book,new Map(),{sheet:null},{allowRefError});
-  for (const state of plan.sheets.values()) {
-    for (const item of state.cells.values()) {
-      if (!item.formula || item.result===item.cell.value && (item.result!=='#REF!' || item.cell.type==='e')) continue;
-      if (!state.updates.has(item.r)) state.updates.set(item.r,[]);
-      item.cacheOnly=true;
-      state.updates.get(item.r).push(item);
-    }
-    if (!state.updates.size) continue;
-    const {xml,rows,path}=state.sheet, output=[];
-    let end=0;
-    for (const row of rows) if (state.updates.has(row.r)) {
-      output.push(xml.slice(end,row.start),formulaEdit.rewrite(book,state,row,xml.slice(row.start,row.end)));
-      end=row.end;
-    }
-    book.parts.set(path,Buffer.from(output.join('')+xml.slice(end)));
-  }
-  return plan;
-}
-
 function verifyCells(original,output,target,refs,calculation) {
   let verifiedFormulas=0, removedStoredRows=0, removedStoredCells=0, referenceErrorFormulas=0;
   if (original.sheets.length!==output.sheets.length) invalid();
@@ -109,7 +86,7 @@ module.exports = function gridAdapter(operation) {
       if (deleting && error.fileError==='XLSX_INSERT_DEPENDENCY') throw fail('XLSX_DELETE_DEPENDENCY');
       throw error;
     }
-    const calculation=calculateCaches({...book,parts},deleting || columns);
+    const calculation=formulaEdit.calculateCaches({...book,parts},deleting || columns);
     if (deleting) require('./gridDeleteStrings').compactSharedStrings(book,parts,target,refs);
     const {buffer,verified}=await engine.writeVerified(parts);
     const {verifiedFormulas,removedStoredRows,removedStoredCells,referenceErrorFormulas}=verifyCells(book,verified,target,refs,calculation);

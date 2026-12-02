@@ -223,4 +223,28 @@ function verify(book,plan) {
     if (checkedRows !== updates.size) throw fail('XLSX_VERIFICATION_FAILED');
   }
 }
-module.exports = {isPlan,targets,indexTargets,stage,restore,build,rewrite,verify,effective};
+function calculateCaches(book,allowRefError) {
+  const engine=require('./engine');
+  // This uses the same numeric evaluator as formula edits. Calculate across all tabs,
+  // including dependencies whose text did not change, without trusting input caches.
+  const plan=build(book,new Map(),{sheet:null},{allowRefError});
+  for (const state of plan.sheets.values()) {
+    for (const item of state.cells.values()) {
+      if (!item.formula || item.result===item.cell.value && (item.result!=='#REF!' || item.cell.type==='e')) continue;
+      if (!state.updates.has(item.r)) state.updates.set(item.r,[]);
+      item.cacheOnly=true;
+      state.updates.get(item.r).push(item);
+    }
+    if (!state.updates.size) continue;
+    const {xml,rows,path}=state.sheet, output=[];
+    let end=0;
+    for (const row of rows) if (state.updates.has(row.r)) {
+      output.push(xml.slice(end,row.start),rewrite(book,state,row,xml.slice(row.start,row.end)));
+      end=row.end;
+    }
+    book.parts.set(path,Buffer.from(output.join('')+xml.slice(end)));
+  }
+  return plan;
+}
+
+module.exports = {calculateCaches,isPlan,targets,indexTargets,stage,restore,build,rewrite,verify,effective};

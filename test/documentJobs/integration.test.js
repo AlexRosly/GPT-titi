@@ -699,6 +699,36 @@ for (const apiMode of ['chat_completions','responses']) {
     assert.equal(restored.file.documentEdit.referenceErrorFormulas,0);
     assert.deepEqual(restoredBook.parts,expected.parts);
     assert.deepEqual((await store.read(user.id,columnCopy.file.id)).buffer,columnCopy.buffer);
+
+    editTool='copy_xlsx_range';
+    const rangeName='GPTiti_copy_range_test.xlsx';
+    const rangeChat=useAttachment?await models.ChatConversation.create({user:user.id,modelId}):removalChat;
+    const rangeFiles=useAttachment?[{fileId:restored.file.id,storage:'private'}]:[];
+    structuralSteps(restored,'suggested-by-model.xlsx');
+    const rangeId=await send('Скопіюй діапазон A1:D2 з аркуша «Витрати листопада» у клітинку B3 на аркуші «Контроль» й поверни файл під назвою GPTiti_copy_range_test.xlsx.',undefined,rangeFiles,rangeChat);
+    const rangeTurn=await models.ChatTurn.findOne({turnId:rangeId});
+    assert.deepEqual(rangeTurn.xlsxEditPlan,{sourceFileId:restored.file.id,sourceChecksum:restored.file.checksum,
+      operation:'copy_range',fromSheet:'Витрати листопада',sourceRange:'A1:D2',sheetName:'Контроль',destination:'B3',requestedFilename:rangeName});
+    const rangeJob=await Job.findOne({turn:rangeTurn._id});
+    assert.equal(rangeJob.adapter,'xlsx-copy-range-v1');
+    assert.equal(rangeJob.plan.filename,rangeName);
+    await queue.runOnce();
+    await worker.recoverExpired();
+    await worker.recoverExpired();
+    const pasted=await attachment(rangeId), rangeBook=new (require('exceljs').Workbook)();
+    assert.equal(pasted.file.originalName,rangeName);
+    assert.equal(pasted.file.documentEdit.sourceFileId,restored.file.id);
+    assert.equal(pasted.file.documentEdit.rangeVerified,true);
+    assert.equal(pasted.file.documentEdit.copiedCells,8);
+    assert.equal(pasted.file.documentEdit.copiedFormulas,1);
+    assert.equal(pasted.file.documentEdit.verifiedFormulas,5);
+    await rangeBook.xlsx.load(pasted.buffer);
+    const control=rangeBook.getWorksheet('Контроль');
+    assert.deepEqual(control.getRow(3).values.slice(2),['Позиція','Кількість','Ціна','Сума']);
+    assert.deepEqual(control.getCell('E4').value,{formula:'ROUND(C4*D4,2)',result:13.5});
+    assert.equal(control.getCell('D4').numFmt,'0.00');
+    assert.equal(rangeBook.getWorksheet('Підсумок').getCell('B2').result,13.5);
+    assert.deepEqual((await store.read(user.id,restored.file.id)).buffer,restored.buffer);
     assert.equal(steps.length,0);
   });
 }

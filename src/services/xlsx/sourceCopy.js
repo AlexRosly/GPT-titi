@@ -33,7 +33,7 @@ function chooseSource(message, attached, prior) {
   const sourceText = structure ? normalize(structure.sourceText) : text.slice(0, action.index + action[0].length) + rest.split(outputClause, 1)[0];
   const mentionsFilename = /\.xlsx(?![\p{L}\p{N}_])/u.test(sourceText);
   const attachmentContext = latestAttachments.length && latestAttachments.every(isWorkbook) && (attached.length || copy.test(text) || structure);
-  const sheetInstruction=['rename_sheet','copy_sheet','move_sheet'].includes(structure?.plan.operation) ||
+  const sheetInstruction=['rename_sheet','copy_sheet','move_sheet','copy_range'].includes(structure?.plan.operation) ||
     require('./policy').structureFor(structure?.plan)?.field && Boolean(structure.plan.sheetName);
   if (!sheetInstruction && !mentionsFilename && !workbook.test(text) && !attachmentContext) return null;
   // A new attachment takes precedence. An explicit older basename can select an earlier turn.
@@ -136,7 +136,15 @@ function unverified(turn, reason = 'XLSX_COPY_UNVERIFIED') {
     XLSX_DELETE_MERGE_ANCHOR:'Вибрані стовпці містять основну клітинку об’єднання, частина якого залишається на аркуші.',
     XLSX_DELETE_DEPENDENCY:'Редактор не зміг перевірити зсув стовпців для однієї з формул або об’єктів книги.',
   };
-  const text = reason === 'USER_CANCELLED' ? 'Редагування книги зупинено.' : turn.xlsxEditPlan?.operation==='delete_rows'
+  const copyRangeMessages = {
+    XLSX_SHEET_NOT_FOUND:'У книзі немає одного з указаних аркушів.',
+    XLSX_WORKBOOK_PROTECTED:'Книга або аркуш призначення захищені.',
+    XLSX_COPY_RANGE_FEATURE:'Область копіювання перетинає об’єднання, таблицю або інший об’єкт із власними правилами.',
+    XLSX_FORMULA_REFERENCE:'Після перенесення адреса у формулі виходить за межі аркуша.',
+  };
+  const text = reason === 'USER_CANCELLED' ? 'Редагування книги зупинено.' : turn.xlsxEditPlan?.operation==='copy_range'
+    ? copyRangeMessages[reason] || 'Редактор не зміг перевірити копію діапазону та обчислити залежні формули.'
+    : turn.xlsxEditPlan?.operation==='delete_rows'
     ? deleteMessages[reason] || 'Редактор не підтвердив результат видалення рядків. Оновлену копію не видано.'
     : turn.xlsxEditPlan?.operation === 'delete_columns'
     ? deleteColumnMessages[reason] || 'Редактор не підтвердив видалення стовпців у готовій копії.'
@@ -157,6 +165,16 @@ function unverified(turn, reason = 'XLSX_COPY_UNVERIFIED') {
 }
 
 function matchesStructure(plan, report) {
+  if (plan?.operation==='copy_range') {
+    const {geometry}=require('./rangeGeometry');
+    let bounds;
+    try { bounds=geometry(plan.sourceRange,plan.destination); } catch { return false; }
+    return report?.operation===plan.operation && report.fromSheet===plan.fromSheet && report.sheetName===plan.sheetName &&
+      report.sourceRange===plan.sourceRange && report.destination===plan.destination && report.destinationRange===bounds.destinationRange &&
+      report.checkedSheets===1 && report.changed===1 && report.rangeVerified===true && report.copiedCells===bounds.size &&
+      Number.isSafeInteger(report.copiedFormulas) && report.copiedFormulas>=0 && report.copiedFormulas<=bounds.size &&
+      Number.isSafeInteger(report.verifiedFormulas) && report.verifiedFormulas>=report.copiedFormulas;
+  }
   if (plan?.operation==='delete_rows') return report?.operation===plan.operation && report.sheetName===plan.sheetName &&
     require('./rowReferences').validPosition(plan.firstRow,plan.count) && report.firstRow===plan.firstRow &&
     report.deletedRows===plan.count && Number.isSafeInteger(report.removedStoredRows) &&

@@ -1,0 +1,23 @@
+const {range}=require('./policy');
+const {colName}=require('./formula');
+const {fail}=require('../files/validation');
+
+const cellAt=(c,r)=>colName(c)+r;
+function address(b) {
+  const first=cellAt(b.c1,b.r1), last=cellAt(b.c2,b.r2);
+  return first===last?first:first+':'+last;
+}
+function geometry(source,destination) {
+  const invalid=()=>{throw fail('XLSX_COPY_RANGE_POSITION');};
+  let from, to;
+  try { from=range(source.toUpperCase()); to=range(destination.toUpperCase()); }
+  catch { invalid(); }
+  const width=from.c2-from.c1+1, height=from.r2-from.r1+1, size=width*height;
+  if (destination.includes(':') && (to.c2-to.c1+1!==width || to.r2-to.r1+1!==height)) invalid();
+  to={...to,c2:to.c1+width-1,r2:to.r1+height-1};
+  if (size>50000 || to.c2>16384 || to.r2>1048576) invalid();
+  return {from,to,size,dc:to.c1-from.c1,dr:to.r1-from.r1,sourceRange:address(from),
+    destination:cellAt(to.c1,to.r1),destinationRange:address(to)};
+}
+const overlaps=(a,b)=>a.c1<=b.c2 && b.c1<=a.c2 && a.r1<=b.r2 && b.r1<=a.r2;
+module.exports={cellAt,address,geometry,overlaps};

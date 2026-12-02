@@ -36,6 +36,11 @@ function compactSharedStrings(book,parts,target,refs) {
     if (erasedCell) { if (id>=size) invalid(); erased.add(id); }
   });
   if (!erased.size) return;
+  return reconcileSharedStrings(book,parts,erased);
+}
+
+function reconcileSharedStrings(book,parts,erased) {
+  const size=book.strings.length;
   let count=0;
   for (const s of book.sheets) stringCells(engine.xmlOf(parts,s.path),id=>{
     if (id>=size) invalid();
@@ -74,4 +79,4 @@ function compactSharedStrings(book,parts,target,refs) {
     if (updates.length) parts.set(sheet.path,change(source,updates));
   }
 }
-module.exports={compactSharedStrings};
+module.exports={compactSharedStrings,reconcileSharedStrings};

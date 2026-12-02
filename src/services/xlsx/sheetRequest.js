@@ -92,6 +92,77 @@ function matchGrid(message,action,operation) {
   }
   return {action,plan,sourceText:prefix+' '+tail.split(returnVerb,1)[0],error};
 }
+const rangeCommand = /(?<![\p{L}\p{N}_])(?:скопіюй(?:те)?|скопируй(?:те)?|copy|skopiuj)\s+(?:(?:the\s+)?(?:діапазон|клітинк[уи]|комірк[уи]|диапазон|ячейк[уи]|range|cells?|zakres|komórk[ęi])\s+|(?=\$?[a-z]{1,3}\$?\d))/iu;
+const rangeAddress = /^\$?[a-z]{1,3}\$?[1-9]\d{0,6}(?:\s*:\s*\$?[a-z]{1,3}\$?[1-9]\d{0,6})?(?![\p{L}\p{N}_:$])/iu;
+const rangeSheet = /^\s*(?:(?:з|із|зі|с)\s+(?:аркуша|листа)|на\s+(?:аркуш(?:і)?|лист[еі]?)|(?:from|on|in|to)\s+(?:the\s+)?(?:sheet|worksheet|tab)|(?:z|na)\s+arkusz(?:a|u)?)\s+/iu;
+const pasteAt = /^\s*,?\s*(?:(?:починаючи\s+з|начиная\s+с|starting\s+(?:at|in)|zaczynając\s+od)|(?:у|в|до|to|into|at|do))\s+(?:(?:the\s+)?(?:клітинк[уи]|комірк[уи]|діапазон|ячейк[уи]|диапазон|cell|range|komórki|zakresu)\s+)?/iu;
+const hypothetical = /(?<![\p{L}\p{N}_])(?:якщо|якби|поясни|опиши|приклад|змоделюй|если|объясни|пример|if|unless|explain|example|simulate|jeśli|gdyby|przykład)(?![\p{L}\p{N}_])/iu;
+
+function matchRange(message,action) {
+  let prefix=message.slice(0,action.index), tail=message.slice(action.index+action[0].length);
+  if (!isInstruction(prefix) || hypothetical.test(prefix)) return {ignored:true};
+  let fromSheet, sheetName, error;
+  const scope='XLSX_COPY_RANGE_SCOPE';
+  const location=sheetLocation.exec(prefix);
+  if (location) {
+    const found=readTitle(prefix.slice(location.index+location[0].length));
+    if (!/^[\s,]*$/u.test(found.rest)) error=scope;
+    fromSheet=found.value;
+    prefix=prefix.slice(0,location.index);
+  }
+  if (!isInstruction(prefix)) return {ignored:true};
+  function takeAddress() {
+    const match=rangeAddress.exec(tail);
+    if (!match) return;
+    tail=tail.slice(match[0].length);
+    return match[0].replace(/\s/gu,'');
+  }
+  function takeSheet() {
+    const match=rangeSheet.exec(tail);
+    if (!match) return;
+    const result=readTitle(tail.slice(match[0].length));
+    tail=result.rest;
+    if (!result.value) error=scope;
+    return {value:result.value, source:/^\s*(?:(?:з|із|зі|с|from|z)\s)/iu.test(match[0]), destination:/^\s*(?:на\s+аркуш\s|to\s|na\s+arkusz\s)/iu.test(match[0])};
+  }
+  const source=takeAddress(), firstSheet=takeSheet();
+  if (firstSheet) {
+    if (fromSheet && firstSheet.source) error=scope;
+    if (fromSheet || firstSheet.destination) sheetName=firstSheet.value;
+    else fromSheet=firstSheet.value;
+  }
+  const secondSheet=takeSheet();
+  if (secondSheet) {
+    if (sheetName || secondSheet.source) error=scope;
+    sheetName=secondSheet.value;
+  }
+  const introducer=pasteAt.exec(tail);
+  if (introducer) tail=tail.slice(introducer[0].length);
+  const target=introducer && takeAddress(), after=takeSheet();
+  if (after) {
+    if (sheetName || after.source) error=scope;
+    sheetName=after.value;
+  }
+  fromSheet??=sheetName;
+  sheetName??=fromSheet;
+  const plan={operation:'copy_range',fromSheet,sheetName};
+  const suffix=tail.replace(inWorkbook,'').trim(), output=copyRequest.exec(/^[.!?]*$/u.test(suffix)?'':suffix);
+  if (!validSheetName(fromSheet) || !validSheetName(sheetName) || !source || !target) error=scope;
+  else if (!output || otherWorkbook.test(prefix) || extraEdit.test(prefix) ||
+      /(?:лише|тільки|только|only|tylko|транспон|transpos)/iu.test(prefix)) error=scope;
+  if (!error) {
+    try {
+      const bounds=require('./rangeGeometry').geometry(source,target);
+      plan.sourceRange=bounds.sourceRange;
+      plan.destination=bounds.destination;
+    } catch { error='XLSX_COPY_RANGE_POSITION'; }
+    if (output.groups?.filename) {
+      try { plan.requestedFilename=require('../files/validation').safeName(output.groups.filename.replace(/^[«"]|[»"]$/gu,'')); }
+      catch { error=scope; }
+    }
+  }
+  return {action,plan,error,sourceText:prefix+' '+tail.split(returnVerb,1)[0]};
+}
 function matchMove(message,action) {
   const prefix=message.slice(0,action.index);
   if (!isInstruction(prefix)) return {ignored:true};
@@ -139,12 +210,14 @@ function match(message) {
   const insert = insertCommand.exec(message);
   const columns = insertColumnsCommand.exec(message);
   const remove = deleteCommand.exec(message);
+  const rangeCopy = rangeCommand.exec(message);
   const removeColumns = deleteColumnsCommand.exec(message);
-  const first = [action,rename,duplicate,move,insert,columns,removeColumns].filter(Boolean).sort((a,b)=>a.index-b.index)[0];
+  const first = [action,rename,duplicate,move,insert,columns,removeColumns,rangeCopy].filter(Boolean).sort((a,b)=>a.index-b.index)[0];
   // Without a row number a preceding verb may be part of a compound request
   // already handled by an existing action's scope check.
   if (remove && (!first || remove.index<first.index && deletedRange.test(message.slice(remove.index+remove[0].length))))
     return matchGrid(message,remove,'delete_rows');
+  if (rangeCopy && first===rangeCopy) return matchRange(message,rangeCopy);
   if (removeColumns && first===removeColumns) return matchGrid(message,removeColumns,'delete_columns');
   if (columns && first===columns) return matchGrid(message,columns,'insert_columns');
   if (insert && first===insert) return matchGrid(message,insert,'insert_rows');

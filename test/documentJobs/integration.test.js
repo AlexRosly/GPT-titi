@@ -8,14 +8,26 @@ const store=require('../../src/services/files/store'),queue=require('../../src/s
 const worker=require('../../src/services/chatDeliveryV2/worker'),accept=require('../../src/services/chatDeliveryV2/acceptTurn'),cancel=require('../../src/services/chatDeliveryV2/cancelTurn');
 const {Completions}=require('openai/resources/chat/completions');
 const {Responses}=require('openai/resources/responses/responses');
+const {testDatabaseConfig,acquireDatabaseLock}=require('../../scripts/lib/documentJobsTestDatabase');
 const uri=process.env.FILES_TEST_MONGO_URI,opts={skip:!uri};let input,book,selection;
+let releaseDatabaseLock,databasePrepared=false;
 test.before(async()=>{
- if(!uri)return;if(!/\/gptiti_files_test_[a-zA-Z0-9_-]+(?:\?|$)/.test(uri))throw Error('Dedicated disposable replica set database required');
- await mongoose.connect(uri);for(const m of [...Object.values(models),File,Quota,FileChunk,Lease,Job,Chunk,JobLease])await m.createIndexes();
+ if(!uri)return;
+ const config=testDatabaseConfig(uri);releaseDatabaseLock=acquireDatabaseLock(config);
+ await mongoose.connect(uri,{autoCreate:false,autoIndex:false});
+ assert.equal(mongoose.connection.name,config.databaseName);
+ // A killed SSH session can bypass test.after. Discard its old queue and leases
+ // before runOnce() can claim an earlier fixture instead of the current test's job.
+ await mongoose.connection.dropDatabase();databasePrepared=true;
+ console.log('Document integration: reset disposable database '+config.databaseName);
+ for(const m of Object.values(mongoose.models)){await m.createCollection();await m.createIndexes();}
  test.mock.method(require('../../src/services/tokenLedger'),'notifyCommitted',()=>{});
  input=await require('../xlsx/fixtures').fixture(10000);book=engine.load(input);selection=engine.inspect(book,{sheet:'Дані',range:'A2:E10001',where:null,offset:0}).selection;
 });
-test.after(async()=>{if(uri){await mongoose.connection.dropDatabase();await mongoose.disconnect();}});
+test.after(async()=>{
+ try{if(databasePrepared)await mongoose.connection.dropDatabase();}
+ finally{try{if(releaseDatabaseLock)await mongoose.disconnect();}finally{releaseDatabaseLock?.();}}
+});
 async function setup(t,apiMode='chat_completions',failure=null,{inspections=1,pricing={inputPerM:.1,outputPerM:.2},formulaEdit=false}={}){
  const id=crypto.randomUUID(),modelId='xlsx-'+id;
  const user=await models.User.create({email:id+'@example.test',name:'Xlsx integration',status:'active',appTokens:100000});

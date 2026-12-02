@@ -151,6 +151,30 @@ The included validation JSON records both 1,024- and 2,048-output-token scenario
 Run the real integration tests on a dedicated `gptiti_files_test_*` replica-set
 database before server acceptance. The test suite drops that database.
 
+`npm run test:document-jobs:integration` also resets this same disposable database
+**before** creating fixtures. This removes queued jobs and leases left by an
+interrupted previous run. It does not create an additional database per run.
+The actual database name is validated using MongoDB's URI parser. A local lock
+prevents concurrent document-job test processes from resetting the same database.
+Do not run other integration suites against that database at the same time.
+After a forcibly killed test, a lock may remain in the system temporary directory.
+The error reports its path and owner PID; remove it only after confirming that
+the old test processes, including crash-worker fixtures, have exited.
+
+For remote runs, start the tests inside `tmux` so losing SSH does not terminate
+them. From the SSH shell run `tmux new -s document-tests`, change into the project,
+export `FILES_TEST_MONGO_URI` with the existing disposable test connection, then:
+
+```bash
+set -o pipefail
+npm run test:document-jobs:integration 2>&1 | tee /tmp/document-jobs-integration.log
+echo "test_exit_code=$?"
+```
+
+Detach with Ctrl+B, then D. After reconnecting over SSH, use
+`tmux attach -t document-tests` to return to the same run. A disconnect alone
+is not a reason to start a second test process.
+
 ## Extending this design to XLSX
 
 Reuse `services/documents/inspection.js` for source-coordinate selection,

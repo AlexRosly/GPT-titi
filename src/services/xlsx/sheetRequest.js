@@ -1,6 +1,7 @@
 // Bind explicit sheet titles to a single structural edit before a model call.
 // Cell edits and creating a new workbook keep their existing routes.
 const {validSheetName} = require('../files/office');
+const {validCellText} = require('./policy');
 const appendCommand = /(?<![\p{L}\p{N}_])(?:додай|додайте|створи|створіть|добавь|добавьте|создай|создайте|add|append|create|dodaj|utwórz)\s+(?:(?:[ву] кінець книги|в конец книги|a|an|one|new|blank|empty|один|новий|порожній|пустий|новый|пустой|nowy|pusty)\s+)*(?:аркуш|лист|worksheet|sheet|arkusz)(?![\p{L}\p{N}_])/iu;
 const label = /^\s*(?:(?:із назвою|з назвою|під назвою|назвою|с названием|под названием|named|called|o nazwie)\s+)?/iu;
 const title = /^(?:«([^»]+)»|“([^”]+)”|„([^”]+)”|"([^"]+)"|'((?:[^']|'')+)'|([\p{L}\p{N}_-]+))/u;
@@ -105,15 +106,15 @@ const fillAssignment = /^(?:=|(?:with|using|formuł[ąę]|wartoś(?:ć|cią)|ф�
 // The command itself binds all coordinates. Allow a filename, workbook context
 // and politeness before it, so an unrelated filter or series modifier cannot
 // be dropped by interpreting only the rest of the sentence.
-const fillLeadWords=new Set([
+const workbookLeadWords=new Set([
   'будь ласка добрий прошу у в цій же останній попередній прикріпленій поточній щойно створеній завантаженій книзі цьому останньому попередньому прикріпленому поточному створеному файлі',
   'пожалуйста тебя этой предыдущей прикрепленной прикреплённой текущей книге этом предыдущем текущем прикрепленном прикреплённом файле',
   'please could can you in the this original previous current attached workbook file',
   'proszę w tym poprzednim załączonym skoroszycie pliku',
 ].join(' ').split(' '));
-function validFillLead(prefix) {
+function validWorkbookLead(prefix) {
   const words=prefix.toLowerCase().replace(/«[^»]+\.xlsx»|"[^"]+\.xlsx"|[\p{L}\p{N}_().-]+\.xlsx(?=$|[\s,])/gu,'').split(/[\s,]+/u);
-  return words.every(word=>!word || fillLeadWords.has(word));
+  return words.every(word=>!word || workbookLeadWords.has(word));
 }
 
 function matchFill(message) {
@@ -173,7 +174,7 @@ function matchFill(message) {
   if (!range && !direction && !noun) return;
   const lead=prefix.trim();
   if (!instruction) return {action,ignored:true};
-  if (!validFillLead(lead)) {
+  if (!validWorkbookLead(lead)) {
     if (!isInstruction(lead) || hypothetical.test(lead) ||
         /(?<![\p{L}\p{N}_])(?:не|ні|nie|not|never|don't|don’t|should|would|як|как|how|jak|покажи|покажите|describe|demonstrate|pokaż)(?![\p{L}\p{N}_])/iu.test(lead))
       return {action,ignored:true};
@@ -298,7 +299,96 @@ function matchNamedEdit(message,action,operation) {
     error = copying ? 'XLSX_COPY_SCOPE' : 'XLSX_RENAME_SCOPE';
   return {action,plan:{operation,fromSheet:old.value,sheetName:next.value},sourceText:prefix+' '+next.rest.split(returnVerb,1)[0],error};
 }
+const replaceCommand = /(?<![\p{L}\p{N}_])(?:(?:знайди|знайдіть|найди|найдите|find|znajdź)\s+(?:і|й|та|и|and|i)\s+)?(?:заміни|замініть|замени|замените|replace|zamień)(?![\p{L}\p{N}_])/iu;
+const findCommand = /(?<![\p{L}\p{N}_])(?:знайди|знайдіть|найди|найдите|find|znajdź)(?![\p{L}\p{N}_])/iu;
+const replaceFoundWith = /^\s*,?\s*(?:(?:і|й|та|и|and|i)\s+)?(?:заміни|замініть|замени|замените|replace|zamień)\s+(?:(?:його|їх|цей\s+текст|его|их|it|them|je)\s+)?(?:на|with|to|na)\s+/iu;
+const quotedText = /«([^«»]*)»|“([^“”]*)”|„([^„”]*)”|"([^"]*)"|(?<![\p{L}\p{N}_])'((?:[^']|'')*)'/gu;
+const rangeLocation = /(?<![\p{L}\p{N}_])(?:(?:у|в)\s+(?:діапазоні|диапазоне)|(?:in|within)\s+(?:the\s+)?range|w\s+zakresie)\s+/iu;
+const textLabel = /^(?:(?:усі|всі|все|all|wszystkie)\s+)?(?:клітинки\s+з\s+(?:точним\s+)?текстом|комірки\s+з\s+текстом|ячейки\s+с\s+текстом|cells\s+(?:with|equal\s+to)(?:\s+(?:the\s+)?(?:exact\s+)?text)?|komórki\s+z\s+tekstem|текст|text|tekst)\s+/iu;
+const replaceWith = /^\s+(?:на|with|to|na)\s+/iu;
+const allQuoted = /^(?:усі|всі|все|all|wszystkie)\s+(?=[«“„"'])/iu;
+const quoteAtStart = new RegExp('^(?:' + quotedText.source + ')', 'u');
+const outsideQuotes = text => text.replace(quotedText, span => '#'.repeat(span.length));
+
+function matchFindReplace(message) {
+  if (!replaceCommand.test(message)) return;
+  const unquoted = outsideQuotes(message);
+  const replace = replaceCommand.exec(unquoted);
+  if (!replace) return;
+  const priorFind = findCommand.exec(unquoted.slice(0,replace.index));
+  const action = priorFind || replace;
+  const plan = {operation:'find_replace'};
+  const scope = 'XLSX_FIND_REPLACE_SCOPE';
+  let error;
+
+  // Read scope outside quoted literals so a title or cell value may itself contain a command, filename or range.
+  function takeScopes(text) {
+    for (const location of [sheetLocation, rangeLocation]) {
+      const hit = location.exec(outsideQuotes(text));
+      if (!hit) continue;
+      const tail = text.slice(hit.index + hit[0].length);
+      let rest;
+      if (location === sheetLocation) {
+        const sheet = readTitle(tail);
+        if (plan.sheetName !== undefined || !validSheetName(sheet.value)) error = scope;
+        plan.sheetName = sheet.value;
+        rest = sheet.rest;
+      } else {
+        const ref = rangeAddress.exec(tail);
+        if (plan.replaceRange || !ref) error = scope;
+        if (ref) {
+          try {
+            const area = require('./policy').range(ref[0].replace(/\s/gu,'').toUpperCase());
+            plan.replaceRange = require('./rangeGeometry').address(area);
+          } catch { error = scope; }
+        }
+        rest = tail.slice(ref?.[0].length || 0);
+        if (/^\s*[,;]\s*\$?[a-z]{1,3}\$?\d/iu.test(rest)) error = scope;
+      }
+      text = text.slice(0,hit.index) + ' ' + rest.replace(/^\s*,\s*/u,'');
+      if (location.test(outsideQuotes(text))) error = scope;
+    }
+    return text;
+  }
+
+  const prefix = takeScopes(message.slice(0,action.index)).trim();
+  let tail = takeScopes(message.slice(action.index + action[0].length)).trimStart();
+  const label = textLabel.exec(tail) || allQuoted.exec(tail);
+  const explicit = Boolean(priorFind) || /\s/u.test(action[0]);
+  const quoted = /^[«“„"']/u.test(tail);
+  if (!label && !quoted && !explicit && !error) return;
+  // A direct cell assignment still belongs to the existing cell-edit tool.
+  if (!explicit && !plan.replaceRange && /(?:^|\s)(?:[ву]\s+(?:клітинці|комірці|ячейке)|in\s+(?:the\s+)?cell|w\s+komórce)\s+\$?[a-z]{1,3}\$?\d/iu.test(outsideQuotes(tail))) return;
+  if (!isInstruction(prefix) || hypothetical.test(prefix) ||
+      /(?:^|[\s,])(?:як|как|how|jak|не|nie|not|never|покажи|покажите|describe|покажіть|show|pokaż)(?=$|[\s,])/iu.test(prefix)) return {action,ignored:true};
+  if (!validWorkbookLead(prefix) || !plan.sheetName) error = scope;
+  if (label) tail = tail.slice(label[0].length);
+  function takeLiteral() {
+    const hit = quoteAtStart.exec(tail);
+    if (!hit) return;
+    tail = tail.slice(hit[0].length);
+    return hit[5] === undefined ? hit.slice(1).find(value=>value!==undefined) : hit[5].replace(/''/gu,"'");
+  }
+  plan.findText = takeLiteral();
+  const join = (priorFind ? replaceFoundWith : replaceWith).exec(tail);
+  if (join) tail = tail.slice(join[0].length);
+  plan.replaceText = join ? takeLiteral() : undefined;
+  if (!plan.findText || !validCellText(plan.findText) || !validCellText(plan.replaceText)) error = scope;
+  const suffix = tail.replace(inWorkbook,'').trim();
+  const output = copyRequest.exec(/^[.!?]*$/u.test(suffix) ? '' : suffix);
+  if (!output) error = scope;
+  if (output?.groups.filename) {
+    try { plan.requestedFilename = require('../files/validation').safeName(output.groups.filename.replace(/^[«"]|[»"]$/gu,'')); }
+    catch { error = scope; }
+  }
+  return {action,plan,error,sourceText:prefix+' '+tail.split(returnVerb,1)[0]};
+}
+
 function match(message) {
+  // The two cell literals are case sensitive and must retain their original Unicode representation.
+  const replace = matchFindReplace(message);
+  if (replace) return replace;
+  message = message.normalize('NFC');
   const action = appendCommand.exec(message);
   const rename = renameCommand.exec(message);
   const duplicate = duplicateCommand.exec(message);

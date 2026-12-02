@@ -22,6 +22,7 @@ function sheetTool(name,description) {
   parameters:object({fileId:str,sourceChecksum:str,filename:str})}};
 }
 const structural = new Map([
+ ['find_replace',{adapter:'xlsx-find-replace-v1',tool:sheetTool('find_replace_xlsx','Replace every exact, case-sensitive whole text-cell match on the specified sheet or rectangle. The server binds both literal strings and the range from the user request. Skip formulas and non-text cells.')}],
  ['fill_range',{adapter:'xlsx-fill-range-v1',tool:sheetTool('fill_xlsx_range','Fill a single rectangle down from its top row or right from its left column using existing cells, styles and translated formulas. The range and direction are bound to the request.')}],
  ['copy_range',{adapter:'xlsx-copy-range-v1',tool:sheetTool('copy_xlsx_range','Copy a rectangular block of cells in the same workbook. The server binds both sheet names, the source rectangle and the destination from the request. Copy cell values, formatting and relative formulas.')}],
  ['delete_rows',{field:'firstRow',adapter:'xlsx-delete-rows-v1',tool:sheetTool('delete_xlsx_rows','Delete exactly the requested contiguous whole rows from a verified copy of one named worksheet, shifting surviving rows and updating references. The server binds the range.')}],
@@ -42,7 +43,9 @@ function toolsForTurn(turn) {
 }
 function column(value){if(typeof value!=='string'||!/^\$?[A-Z]{1,3}$/.test(value))throw fail('XLSX_INVALID_RANGE');let n=0;for(const c of value.replace('$',''))n=n*26+c.charCodeAt(0)-64;if(n>16384)throw fail('XLSX_INVALID_RANGE');return n;}
 function range(value){if(value===null)return null;if(typeof value!=='string')throw fail('XLSX_INVALID_RANGE');const m=/^\$?([A-Z]{1,3})\$?([1-9]\d{0,6})(?::\$?([A-Z]{1,3})\$?([1-9]\d{0,6}))?$/.exec(value);if(!m)throw fail('XLSX_INVALID_RANGE');const r={c1:column(m[1]),r1:Number(m[2]),c2:column(m[3]||m[1]),r2:Number(m[4]||m[2])};if(r.r2>1048576||r.r1>r.r2||r.c1>r.c2)throw fail('XLSX_INVALID_RANGE');return r;}
-const literal=v=>v===null||typeof v==='boolean'||typeof v==='number'&&Number.isFinite(v)||typeof v==='string'&&v.length<=8000&&!/[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]/.test(v)&&Buffer.from(v).toString()===v;
+const validCellText=(value,maxLength=32767)=>typeof value==='string' && value.length<=maxLength &&
+ !/[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]/u.test(value) && Buffer.from(value).toString('utf8')===value;
+const literal=v=>v===null||typeof v==='boolean'||typeof v==='number'&&Number.isFinite(v)||validCellText(v,8000);
 function parse(name,raw){
  let v;try{if(typeof raw!=='string'||Buffer.byteLength(raw)>32768)throw Error();v=JSON.parse(raw);}catch{throw fail('XLSX_INVALID_ACTION');}
  const schema=allTools.find(tool=>tool.function.name===name)?.function.parameters;
@@ -108,4 +111,4 @@ function valueOperations(operations, selection) {
  });
 }
 const instructions=literalEditGuidance+' For large existing XLSX workbooks use inspect_xlsx: start with the sheet index, then inspect the required sheet/range/filter. Aggregates and saved selections cover ALL matching existing rows, even when previews are truncated. Never infer that omitted rows are absent. Use edit_xlsx for supported uniform column operations and original-preserving copies; it finishes in the background, so do not rebuild the workbook using a create_file manifest. For formula reviews use supplied formulaRows first, or inspect the indicated formulaArea and input cells. A shared master expression is relative to its anchor; respect absolute references. Distinguish stored cache, display format and independent arithmetic. Cite cells and numeric examples. For advice alone answer in chat; if arithmetic needs Python use exports: []. Only edit or export when requested. When asked to edit formulas in an existing workbook, use edit_xlsx with set_formula for each explicit target range in the same saved selection and one call. If the rounding rule is ambiguous ask which rule to use. Literal operations preserve formula cells. Inspection reads stored results. Both formula edits and value edits verify supported dependent results in the saved copy. If the job reports missing cached results, use its cell references and advise a full recalculation in Excel. Report unsupported operations precisely.';
-module.exports={limits,enabled,isTool,tools,toolsForTurn,structureFor,parse,column,range,valueOperations,instructions};
+module.exports={limits,enabled,isTool,tools,toolsForTurn,structureFor,parse,column,range,validCellText,valueOperations,instructions};

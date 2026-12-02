@@ -81,6 +81,8 @@ async function publish(job,token,keys,output,errorCode=null){
         current.xlsxEditPlan.sourceChecksum!==job.sourceChecksum || current.xlsxEditPlan.sheetName!==job.plan.sheetName ||
         current.xlsxEditPlan.fromSheet!==job.plan.fromSheet || current.xlsxEditPlan.position!==job.plan.position ||
         current.xlsxEditPlan.relativeTo!==job.plan.relativeTo || current.xlsxEditPlan.beforeRow!==job.plan.beforeRow ||
+        current.xlsxEditPlan.replaceRange!==job.plan.replaceRange || current.xlsxEditPlan.findText!==job.plan.findText ||
+        current.xlsxEditPlan.replaceText!==job.plan.replaceText ||
         current.xlsxEditPlan.fillRange!==job.plan.fillRange || current.xlsxEditPlan.direction!==job.plan.direction ||
         current.xlsxEditPlan.sourceRange!==job.plan.sourceRange || current.xlsxEditPlan.destination!==job.plan.destination ||
         current.xlsxEditPlan.firstColumn!==job.plan.firstColumn || current.xlsxEditPlan.beforeColumn!==job.plan.beforeColumn ||

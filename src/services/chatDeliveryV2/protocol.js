@@ -97,6 +97,7 @@ const CODES = {
   XLSX_COPY_SCOPE: ["Request a copy of one worksheet at the end of the same workbook.", false],
   XLSX_MOVE_POSITION: ["Specify the worksheet to move and its destination: first, last, before or after a named worksheet.", false],
   XLSX_MOVE_SCOPE: ["Request one worksheet move within the same workbook. Give the sheet name and its destination.", false],
+  XLSX_FIND_REPLACE_SCOPE: ["Specify one worksheet, the exact text to find and its replacement in quotes. Optionally specify one A1 range.", false],
   XLSX_FILL_RANGE_SCOPE: ["Specify one worksheet, a single rectangular range, and the fill direction (down or right).", false],
   XLSX_FILL_RANGE_POSITION: ["Specify a valid rectangle with a seed row or column and 1 to 50,000 destination cells.", false],
   XLSX_COPY_RANGE_SCOPE: ["Specify one source rectangle and one destination cell or equally sized rectangle in the same workbook.", false],

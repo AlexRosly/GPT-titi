@@ -793,6 +793,68 @@ for (const apiMode of ['chat_completions','responses']) {
     assert.deepEqual(rightSheet.getCell('G4').value,{formula:'ROUND(E4*F4,2)',result:820.13});
     assert.equal(rightSheet.getCell('G4').numFmt,'0.00');
     assert.equal(rightBook.getWorksheet('Підсумок').getCell('B2').result,13.5);
+
+    editTool='find_replace_xlsx';
+    async function replaceText(source, chat, files, prompt, expected) {
+      const {range, from, to, filename, changes}=expected;
+      structuralSteps(source,'model-suggested.xlsx');
+      const id=await send(prompt,undefined,files,chat);
+      const turn=await models.ChatTurn.findOne({turnId:id});
+      assert.deepEqual(turn.xlsxEditPlan,{
+        operation:'find_replace',sourceFileId:source.file.id,sourceChecksum:source.file.checksum,
+        sheetName:'Контроль',replaceRange:range,findText:from,replaceText:to,requestedFilename:filename
+      });
+      const jobs=await Job.find({turn:turn._id});
+      assert.equal(jobs.length,1);
+      const [job]=jobs;
+      assert.equal(job.adapter,'xlsx-find-replace-v1');
+      assert.equal(String(job.sourceFile),source.file.id);
+      assert.equal(job.sourceChecksum,source.file.checksum);
+      assert.equal(job.plan.filename,filename);
+      await queue.runOnce();
+      await worker.recoverExpired();
+      await worker.recoverExpired();
+      const result=await attachment(id);
+      assert.equal(result.file.originalName,filename);
+      assert.equal(await File.countDocuments({user:user.id,originalName:filename}),1);
+      const report=result.file.documentEdit;
+      assert.equal(report.sourceFileId,source.file.id);
+      assert.equal(report.sourceChecksum,source.file.checksum);
+      assert.equal(report.resultChecksum,result.file.checksum);
+      assert.equal(report.matchedCells,changes);
+      assert.equal(report.changedCells,changes);
+      assert.equal(report.verifiedFormulas,changes ? 9 : 0);
+      assert.deepEqual((await store.read(user.id,source.file.id)).buffer,source.buffer);
+      return result;
+    }
+    const replaceChat=useAttachment?await models.ChatConversation.create({user:user.id,modelId}):fillChat;
+    const replaceFiles=useAttachment?[{fileId:right.file.id,storage:'private'}]:[];
+    const renamedItems=await replaceText(right,replaceChat,replaceFiles,
+      'На аркуші «Контроль» заміни в діапазоні B4:B6 усі клітинки з текстом «Зошит» на «Блокнот» і поверни файл під назвою GPTiti_find_replace_test.xlsx.',
+      {range:'B4:B6',from:'Зошит',to:'Блокнот',filename:'GPTiti_find_replace_test.xlsx',changes:3});
+    const secondChat=useAttachment?replaceChat:await models.ChatConversation.create({user:user.id,modelId});
+    const secondFiles=useAttachment?[]:[{fileId:renamedItems.file.id,storage:'private'}];
+    const narrowed=await replaceText(renamedItems,secondChat,secondFiles,
+      'На аркуші «Контроль» заміни в діапазоні B4:B5 усі клітинки з текстом «Блокнот» на «Зошит» і поверни файл під назвою narrower.xlsx.',
+      {range:'B4:B5',from:'Блокнот',to:'Зошит',filename:'narrower.xlsx',changes:2});
+    const unmatched=await replaceText(narrowed,secondChat,[],
+      'На аркуші «Контроль» заміни в діапазоні B4:B5 усі клітинки з текстом «Блокнот» на «Альбом» і поверни файл під назвою no-matches.xlsx.',
+      {range:'B4:B5',from:'Блокнот',to:'Альбом',filename:'no-matches.xlsx',changes:0});
+    assert.deepEqual(unmatched.buffer,narrowed.buffer);
+    for (const [result,expectedNames] of [[renamedItems,['Блокнот','Блокнот','Блокнот']],[narrowed,['Зошит','Зошит','Блокнот']]]) {
+      const resultBook=new (require('exceljs').Workbook)();
+      await resultBook.xlsx.load(result.buffer);
+      const sheet=resultBook.getWorksheet('Контроль');
+      assert.deepEqual(['B4','B5','B6'].map(address=>sheet.getCell(address).value),expectedNames);
+      assert.equal(sheet.getCell('B3').value,'Позиція');
+      for (const address of ['E4','E5','E6','F4','G4']) {
+        assert.deepEqual(sheet.getCell(address).value,rightSheet.getCell(address).value);
+        assert.equal(sheet.getCell(address).numFmt,rightSheet.getCell(address).numFmt);
+      }
+      assert.equal(resultBook.getWorksheet('Витрати листопада').getCell('A2').value,'Зошит');
+      assert.equal(resultBook.getWorksheet('Копія листопада').getCell('A3').value,'Зошит');
+      assert.deepEqual(resultBook.getWorksheet('Підсумок').getCell('B2').value,rightBook.getWorksheet('Підсумок').getCell('B2').value);
+    }
     assert.equal(steps.length,0);
   });
 }

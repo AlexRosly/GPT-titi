@@ -15,6 +15,10 @@ function excelSummary(r) {
   return changed + skipped + verified + ` Cleared cached results for ${calculation.unverifiedCount} formulas requiring native calculation, including ${pending}. Open the copy in Excel, run a full recalculation and save it to refresh these results.`;
 }
 const sheetSummaries = new Map([
+  ['xlsx-fill-range-v1',{count:'checkedSheets',text:r=>
+    'На аркуші «'+r.sheetName+'» діапазон '+r.fillRange+' протягнуто '+(r.direction==='down'?'вниз':'праворуч')+
+    '. Заповнено клітинок — '+r.filledCells+', з них із формулами — '+r.filledFormulas+
+    '. Перевірено результатів формул у книзі — '+r.verifiedFormulas+'.'}],
   ['xlsx-copy-range-v1',{count:'checkedSheets',text:r=>
     'Діапазон '+r.sourceRange+' з аркуша «'+r.fromSheet+'» скопійовано в '+r.destinationRange+' на аркуші «'+r.sheetName+'». '+
     'Скопійовано клітинок — '+r.copiedCells+', з них із формулами — '+r.copiedFormulas+'. Перевірено результатів формул у книзі — '+r.verifiedFormulas+'.'}],

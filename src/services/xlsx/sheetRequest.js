@@ -98,6 +98,102 @@ const rangeSheet = /^\s*(?:(?:з|із|зі|с)\s+(?:аркуша|листа)|н�
 const pasteAt = /^\s*,?\s*(?:(?:починаючи\s+з|начиная\s+с|starting\s+(?:at|in)|zaczynając\s+od)|(?:у|в|до|to|into|at|do))\s+(?:(?:the\s+)?(?:клітинк[уи]|комірк[уи]|діапазон|ячейк[уи]|диапазон|cell|range|komórki|zakresu)\s+)?/iu;
 const hypothetical = /(?<![\p{L}\p{N}_])(?:якщо|якби|поясни|опиши|приклад|змоделюй|если|объясни|пример|if|unless|explain|example|simulate|jeśli|gdyby|przykład)(?![\p{L}\p{N}_])/iu;
 
+const fillCommand = /(?<![\p{L}\p{N}_])(?:протягни|протягніть|протяни(?:те)?|протяните|przeciągnij(?:cie)?|заповни|заповніть|заполни(?:те)?|wypełnij(?:cie)?|fill)\s+/iu;
+const fillDirection = /^(вниз|униз|донизу|down(?:ward(?:s)?)?|w\s+dół|праворуч|вправо|управо|(?:to\s+the\s+)?right(?:ward(?:s)?)?|w\s+prawo|вгору|угору|вверх|up(?:wards?)?|w\s+górę|ліворуч|влево|наліво|налево|left(?:wards?)?|w\s+lewo)(?![\p{L}\p{N}_])/iu;
+const fillRangeLabel = /^(?:(?:the\s+)?(?:діапазон|диапазон|range|zakres)\s+)/iu;
+const fillAssignment = /^(?:=|(?:with|using|formuł[ąę]|wartoś(?:ć|cią)|формул(?:ою|ой|у)|значенням|значением|числом|текстом)(?=\s|[=:"«]))/iu;
+// The command itself binds all coordinates. Allow a filename, workbook context
+// and politeness before it, so an unrelated filter or series modifier cannot
+// be dropped by interpreting only the rest of the sentence.
+const fillLeadWords=new Set([
+  'будь ласка добрий прошу у в цій же останній попередній прикріпленій поточній щойно створеній завантаженій книзі цьому останньому попередньому прикріпленому поточному створеному файлі',
+  'пожалуйста тебя этой предыдущей прикрепленной прикреплённой текущей книге этом предыдущем текущем прикрепленном прикреплённом файле',
+  'please could can you in the this original previous current attached workbook file',
+  'proszę w tym poprzednim załączonym skoroszycie pliku',
+].join(' ').split(' '));
+function validFillLead(prefix) {
+  const words=prefix.toLowerCase().replace(/«[^»]+\.xlsx»|"[^"]+\.xlsx"|[\p{L}\p{N}_().-]+\.xlsx(?=$|[\s,])/gu,'').split(/[\s,]+/u);
+  return words.every(word=>!word || fillLeadWords.has(word));
+}
+
+function matchFill(message) {
+  const location=sheetLocation.exec(message);
+  let action=fillCommand.exec(message);
+  if (!action) return;
+  // A sheet name can itself resemble a fill instruction.
+  if (location && location.index<action.index) {
+    const labelStart=location.index+location[0].length;
+    const labelEnd=message.length-readTitle(message.slice(labelStart)).rest.length;
+    if (action.index>=labelStart && action.index<labelEnd) {
+      action=fillCommand.exec(message.slice(labelEnd));
+      if (!action) return;
+      action.index+=labelEnd;
+    }
+  }
+  let prefix=message.slice(0,action.index), tail=message.slice(action.index+action[0].length);
+  const scope='XLSX_FILL_RANGE_SCOPE';
+  let sheetName, error;
+  const instruction=isInstruction(prefix) && !/(?:^|\s)nie\s*$/iu.test(prefix);
+  if (location && location.index<action.index) {
+    const title=readTitle(prefix.slice(location.index+location[0].length));
+    if (!/^[\s,]*$/u.test(title.rest)) error=scope;
+    sheetName=title.value;
+    prefix=prefix.slice(0,location.index);
+  }
+  function takeDirection() {
+    const dir=fillDirection.exec(tail);
+    if (!dir) return;
+    tail=tail.slice(dir[0].length).trimStart();
+    if (/^(?:вниз|униз|донизу|down|w\s+dół)/iu.test(dir[0])) return 'down';
+    if (/^(?:праворуч|вправо|управо|(?:to\s+the\s+)?right|w\s+prawo)/iu.test(dir[0])) return 'right';
+    return 'unsupported';
+  }
+  let direction=takeDirection();
+  const noun=fillRangeLabel.exec(tail);
+  if (noun) tail=tail.slice(noun[0].length);
+  const range=rangeAddress.exec(tail);
+  if (range) tail=tail.slice(range[0].length).trimStart();
+  const after=takeDirection();
+  if (direction && after) error=scope;
+  direction??=after;
+  const trailingSheet=sheetLocation.exec(tail);
+  if (trailingSheet?.index===0) {
+    if (sheetName) error=scope;
+    const title=readTitle(tail.slice(trailingSheet[0].length));
+    sheetName=title.value;
+    tail=title.rest.trimStart();
+    const last=takeDirection();
+    if (direction && last) error=scope;
+    direction??=last;
+  }
+
+  // Only directional fills draw their values from an existing edge.
+  // Leave an explicit value or formula to the normal cell-edit path.
+  if (fillAssignment.test(tail) || !direction && !/^(?:протяг|протян|przeciąg)/iu.test(action[0])) return;
+  if (!range && !direction && !noun) return;
+  const lead=prefix.trim();
+  if (!instruction) return {action,ignored:true};
+  if (!validFillLead(lead)) {
+    if (!isInstruction(lead) || hypothetical.test(lead) ||
+        /(?<![\p{L}\p{N}_])(?:не|ні|nie|not|never|don't|don’t|should|would|як|как|how|jak|покажи|покажите|describe|demonstrate|pokaż)(?![\p{L}\p{N}_])/iu.test(lead))
+      return {action,ignored:true};
+    error=scope;
+  }
+  const suffix=(' '+tail).replace(inWorkbook,'').trim();
+  const output=copyRequest.exec(/^[.!?]*$/u.test(suffix)?'':suffix);
+  const plan={operation:'fill_range',sheetName,direction};
+  if (!output || !validSheetName(sheetName) || !range || !direction || direction==='unsupported') error=scope;
+  if (!error) {
+    try { plan.fillRange=require('./rangeGeometry').fillGeometry(range[0].replace(/\s/gu,''),direction).fillRange; }
+    catch { error='XLSX_FILL_RANGE_POSITION'; }
+    if (output.groups?.filename) {
+      try { plan.requestedFilename=require('../files/validation').safeName(output.groups.filename.replace(/^[«"]|[»"]$/gu,'')); }
+      catch { error=scope; }
+    }
+  }
+  return {action,plan,error,sourceText:prefix+' '+tail.split(returnVerb,1)[0]};
+}
+
 function matchRange(message,action) {
   let prefix=message.slice(0,action.index), tail=message.slice(action.index+action[0].length);
   if (!isInstruction(prefix) || hypothetical.test(prefix)) return {ignored:true};
@@ -211,12 +307,14 @@ function match(message) {
   const columns = insertColumnsCommand.exec(message);
   const remove = deleteCommand.exec(message);
   const rangeCopy = rangeCommand.exec(message);
+  const fill=matchFill(message);
   const removeColumns = deleteColumnsCommand.exec(message);
-  const first = [action,rename,duplicate,move,insert,columns,removeColumns,rangeCopy].filter(Boolean).sort((a,b)=>a.index-b.index)[0];
+  const first = [action,rename,duplicate,move,insert,columns,removeColumns,rangeCopy,fill?.action].filter(Boolean).sort((a,b)=>a.index-b.index)[0];
   // Without a row number a preceding verb may be part of a compound request
   // already handled by an existing action's scope check.
   if (remove && (!first || remove.index<first.index && deletedRange.test(message.slice(remove.index+remove[0].length))))
     return matchGrid(message,remove,'delete_rows');
+  if (fill && first===fill.action) return fill;
   if (rangeCopy && first===rangeCopy) return matchRange(message,rangeCopy);
   if (removeColumns && first===removeColumns) return matchGrid(message,removeColumns,'delete_columns');
   if (columns && first===columns) return matchGrid(message,columns,'insert_columns');

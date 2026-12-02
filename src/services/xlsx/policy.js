@@ -22,6 +22,7 @@ function sheetTool(name,description) {
   parameters:object({fileId:str,sourceChecksum:str,filename:str})}};
 }
 const structural = new Map([
+ ['fill_range',{adapter:'xlsx-fill-range-v1',tool:sheetTool('fill_xlsx_range','Fill a single rectangle down from its top row or right from its left column using existing cells, styles and translated formulas. The range and direction are bound to the request.')}],
  ['copy_range',{adapter:'xlsx-copy-range-v1',tool:sheetTool('copy_xlsx_range','Copy a rectangular block of cells in the same workbook. The server binds both sheet names, the source rectangle and the destination from the request. Copy cell values, formatting and relative formulas.')}],
  ['delete_rows',{field:'firstRow',adapter:'xlsx-delete-rows-v1',tool:sheetTool('delete_xlsx_rows','Delete exactly the requested contiguous whole rows from a verified copy of one named worksheet, shifting surviving rows and updating references. The server binds the range.')}],
  ['delete_columns',{field:'firstColumn',adapter:'xlsx-delete-columns-v1',tool:sheetTool('delete_xlsx_columns','Delete exactly the requested whole columns in a contiguous interval. The server binds the worksheet and the interval.')}],

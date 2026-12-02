@@ -1,6 +1,7 @@
 const {parentPort,workerData}=require('node:worker_threads');
 const batch=workerData.adapter==='docx-text-v1';
 const engines=new Map([
+ ['xlsx-fill-range-v1','../xlsx/fillRange'],
  ['xlsx-copy-range-v1','../xlsx/copyRange'],
  ['xlsx-delete-columns-v1','../xlsx/deleteColumns'],
  ['xlsx-insert-columns-v1','../xlsx/insertColumns'],

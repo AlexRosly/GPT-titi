@@ -3,7 +3,7 @@
 const path=require('node:path').posix;
 const engine=require('./engine');
 const {main,rel,docRel,metadata,children,attr,attribute,change}=require('./structureXml');
-const {range}=require('./policy');
+const {range,limits}=require('./policy');
 const {cellAt,address,overlaps}=require('./rangeGeometry');
 const {fail}=require('../files/validation');
 const {parse,colName}=require('./formula');
@@ -120,18 +120,42 @@ function patchRow(raw,cells,from,to,xml) {
 }
 
 function paste(book,source,target,bounds) {
-  const {to,dc,dr}=bounds, expected=new Map(), removedStrings=new Set(), patches=[], lastRows=[];
+  const {from,to}=bounds, expected=new Map(), removedStrings=new Set(), patches=[], lastRows=[];
+  const width=from.c2-from.c1+1, height=from.r2-from.r1+1;
+  const repeats=((to.r2-to.r1+1)*(to.c2-to.c1+1))/(height*width);
+  let otherBytes=0;
+  for (const [name,data] of book.parts) if (name!==target.path) otherBytes+=data.length;
+  const maxSheetBytes=Math.min(limits.partBytes,limits.expandedBytes-otherBytes);
   let sourceStrings=false, copiedFormulas=0, next=0, occupied;
+  let sourceRow, src, literalBytes=0, cellBytes=0;
+
   for (let r=to.r1;r<=to.r2;r++) {
     while (next<target.rows.length && target.rows[next].r<r) next++;
-    const src=rowData(book,source,r-dr), dest=rowData(book,target,r), cells=[];
+    // Equal-sized rectangles map one to one. A one-row or one-column seed tiles
+    // the destination; read it from the original even when the areas touch.
+    const seedRow=from.r1+(r-to.r1)%height;
+    if (sourceRow!==seedRow) {
+      sourceRow=seedRow;
+      src=rowData(book,source,seedRow);
+      // Literal XML bodies are reused verbatim. Reject a highly amplified inline
+      // string before generating a worksheet-sized series of identical strings.
+      if (repeats>1) for (const cell of src.cells.values()) {
+        if (cell.col<from.c1 || cell.col>from.c2 || cell.formula) continue;
+        literalBytes+=Buffer.byteLength(src.raw.slice(cell.openEnd,cell.end))*repeats;
+        if (literalBytes>maxSheetBytes) throw fail('XLSX_RESOURCE_LIMIT');
+      }
+    }
+    const dest=source.path===target.path && seedRow===r?src:rowData(book,target,r), cells=[];
     for (let c=to.c1;c<=to.c2;c++) {
-      const cell=src.cells.get(c-dc), old=dest.cells.get(c);
+      const seedCol=from.c1+(c-to.c1)%width, cell=src.cells.get(seedCol), old=dest.cells.get(c);
       if (old?.type==='s') removedStrings.add(Number(old.raw));
-      const copied=copiedCell(src.raw,cell,source.inherited(r-dr,c-dc),target.inherited(r,c),r,c,dc,dr);
+      const copied=copiedCell(src.raw,cell,source.inherited(seedRow,seedCol),target.inherited(r,c),r,c,c-seedCol,r-seedRow);
       if (!copied) continue;
-      expected.set(cellAt(c,r),copied);
-      cells.push(copied.xml);
+      const {xml,...expectedCell}=copied;
+      cellBytes+=Buffer.byteLength(xml);
+      if (cellBytes>maxSheetBytes) throw fail('XLSX_RESOURCE_LIMIT');
+      expected.set(cellAt(c,r),expectedCell);
+      cells.push(xml);
       if (copied.expression!==undefined) copiedFormulas++;
       if (cell?.type==='s') sourceStrings=true;
       if (!occupied) occupied={c1:c,c2:c,r1:r,r2:r};
@@ -156,6 +180,9 @@ function paste(book,source,target,bounds) {
       c2:Math.max(old.c2,occupied.c2),r2:Math.max(old.r2,occupied.r2)};
     if (address(old)!==address(expanded)) patches.push(attribute(target.xml,target.dimensionTag.start,target.dimensionTag.end,'ref',address(expanded)));
   }
+  let resultBytes=book.parts.get(target.path).length;
+  for (const p of patches) resultBytes+=Buffer.byteLength(p.value)-Buffer.byteLength(target.xml.slice(p.start,p.end));
+  if (resultBytes>maxSheetBytes) throw fail('XLSX_RESOURCE_LIMIT');
   return {updated:change(target.xml,patches),expected,removedStrings,sourceStrings,copiedFormulas};
 }
 

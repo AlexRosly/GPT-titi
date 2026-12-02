@@ -19,5 +19,24 @@ function geometry(source,destination) {
   return {from,to,size,dc:to.c1-from.c1,dr:to.r1-from.r1,sourceRange:address(from),
     destination:cellAt(to.c1,to.r1),destinationRange:address(to)};
 }
+// Excel Fill Down repeats the top row; Fill Right repeats the left column.
+function fillGeometry(value,direction) {
+  const invalid=()=>{throw fail('XLSX_FILL_RANGE_POSITION');};
+  let area;
+  try { area=range(value.toUpperCase()); } catch { invalid(); }
+  const from={...area}, to={...area};
+  if (direction==='down') {
+    if (area.r1===area.r2) invalid();
+    from.r2=area.r1;
+    to.r1++;
+  } else if (direction==='right') {
+    if (area.c1===area.c2) invalid();
+    from.c2=area.c1;
+    to.c1++;
+  } else invalid();
+  const filledCells=(to.r2-to.r1+1)*(to.c2-to.c1+1);
+  if (filledCells>50000) invalid();
+  return {from,to,fillRange:address(area),direction,filledCells};
+}
 const overlaps=(a,b)=>a.c1<=b.c2 && b.c1<=a.c2 && a.r1<=b.r2 && b.r1<=a.r2;
-module.exports={cellAt,address,geometry,overlaps};
+module.exports={cellAt,address,geometry,fillGeometry,overlaps};

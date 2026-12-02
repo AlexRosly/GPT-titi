@@ -729,6 +729,70 @@ for (const apiMode of ['chat_completions','responses']) {
     assert.equal(control.getCell('D4').numFmt,'0.00');
     assert.equal(rangeBook.getWorksheet('Підсумок').getCell('B2').result,13.5);
     assert.deepEqual((await store.read(user.id,restored.file.id)).buffer,restored.buffer);
+
+    editTool='fill_xlsx_range';
+    const fillChat=useAttachment?rangeChat:await models.ChatConversation.create({user:user.id,modelId});
+    const fillFiles=useAttachment?[]:[{fileId:pasted.file.id,storage:'private'}];
+    async function fill(source,files,prompt,expected) {
+      const {direction,fillRange,filename,filledCells,filledFormulas,verifiedFormulas}=expected;
+      structuralSteps(source,'suggested-by-model.xlsx');
+      const id=await send(prompt,undefined,files,fillChat);
+      const turn=await models.ChatTurn.findOne({turnId:id});
+      assert.deepEqual(turn.xlsxEditPlan,{sourceFileId:source.file.id,sourceChecksum:source.file.checksum,
+        operation:'fill_range',sheetName:'Контроль',fillRange,direction,requestedFilename:filename});
+      const jobs=await Job.find({turn:turn._id});
+      assert.equal(jobs.length,1);
+      const [job]=jobs;
+      assert.equal(job.adapter,'xlsx-fill-range-v1');
+      assert.equal(String(job.sourceFile),source.file.id);
+      assert.equal(job.sourceChecksum,source.file.checksum);
+      assert.equal(job.plan.sheetName,'Контроль');
+      assert.equal(job.plan.fillRange,fillRange);
+      assert.equal(job.plan.direction,direction);
+      assert.equal(job.plan.filename,filename);
+      await queue.runOnce();
+      await worker.recoverExpired();
+      await worker.recoverExpired();
+      const result=await attachment(id);
+      assert.equal(result.file.originalName,filename);
+      assert.equal(await File.countDocuments({user:user.id,originalName:filename}),1);
+      const report=result.file.documentEdit;
+      assert.equal(report.sourceFileId,source.file.id);
+      assert.equal(report.sourceChecksum,source.file.checksum);
+      assert.equal(report.resultChecksum,result.file.checksum);
+      assert.equal(report.rangeVerified,true);
+      assert.equal(report.filledCells,filledCells);
+      assert.equal(report.filledFormulas,filledFormulas);
+      assert.equal(report.verifiedFormulas,verifiedFormulas);
+      assert.deepEqual((await store.read(user.id,source.file.id)).buffer,source.buffer);
+      return result;
+    }
+    const down=await fill(pasted,fillFiles,
+      'На аркуші «Контроль» протягни діапазон B4:E6 вниз і поверни файл під назвою GPTiti_fill_range_test.xlsx.',
+      {direction:'down',fillRange:'B4:E6',filename:'GPTiti_fill_range_test.xlsx',filledCells:8,filledFormulas:2,verifiedFormulas:7});
+    const downBook=new (require('exceljs').Workbook)();
+    await downBook.xlsx.load(down.buffer);
+    const downSheet=downBook.getWorksheet('Контроль');
+    for (const row of [4,5,6]) {
+      assert.deepEqual(downSheet.getRow(row).values.slice(2),
+        ['Зошит',3,4.5,{formula:`ROUND(C${row}*D${row},2)`,result:13.5}]);
+      assert.equal(downSheet.getCell('D'+row).numFmt,'0.00');
+      assert.equal(downSheet.getCell('E'+row).numFmt,'0.00');
+    }
+    assert.deepEqual(downBook.getWorksheet('Витрати листопада').getCell('D2').value,{formula:'ROUND(B2*C2,2)',result:13.5});
+    assert.deepEqual(downBook.getWorksheet('Підсумок').getCell('B2').value,
+      {formula:"SUM('Витрати листопада'!D2:D2)",result:13.5});
+
+    const right=await fill(down,[],
+      'На аркуші «Контроль» протягни діапазон E4:G4 вправо і поверни файл під назвою GPTiti_fill_right_test.xlsx.',
+      {direction:'right',fillRange:'E4:G4',filename:'GPTiti_fill_right_test.xlsx',filledCells:2,filledFormulas:2,verifiedFormulas:9});
+    const rightBook=new (require('exceljs').Workbook)();
+    await rightBook.xlsx.load(right.buffer);
+    const rightSheet=rightBook.getWorksheet('Контроль');
+    assert.deepEqual(rightSheet.getCell('F4').value,{formula:'ROUND(D4*E4,2)',result:60.75});
+    assert.deepEqual(rightSheet.getCell('G4').value,{formula:'ROUND(E4*F4,2)',result:820.13});
+    assert.equal(rightSheet.getCell('G4').numFmt,'0.00');
+    assert.equal(rightBook.getWorksheet('Підсумок').getCell('B2').result,13.5);
     assert.equal(steps.length,0);
   });
 }

@@ -17,6 +17,10 @@ async function run({turn,token,model,call,available,signal,completionAllowed}){
   if(structure){
    args.sheetName=turn.xlsxEditPlan.sheetName;
    if(turn.xlsxEditPlan.fromSheet!==undefined)args.fromSheet=turn.xlsxEditPlan.fromSheet;
+   if(turn.xlsxEditPlan.operation==='fill_range'){
+    args.fillRange=turn.xlsxEditPlan.fillRange;
+    args.direction=turn.xlsxEditPlan.direction;
+   }
    if(turn.xlsxEditPlan.operation==='copy_range'){
     args.sourceRange=turn.xlsxEditPlan.sourceRange;
     args.destination=turn.xlsxEditPlan.destination;

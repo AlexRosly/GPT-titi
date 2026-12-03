@@ -389,8 +389,8 @@ const sortRangeLabel = /^(?:(?:усі|всі|все|all|the|wszystkie)\s+)?(?:(?
 const sortKey = /^\s*,?\s*(?:за\s+(?:стовпцем|стовпчиком|колонкою|значеннями\s+(?:стовпця|колонки))|по\s+(?:стовпцю|столбцу|колонке)|by(?:\s+(?:the\s+)?column)?|według\s+kolumny)\s+\$?([A-Z]{1,3})(?![\p{L}\p{N}_$:])/iu;
 const sortOrder = /^\s*,?\s*(?:(?<ascending>за\s+зростанням|[ув]\s+порядку\s+зростання|по\s+возрастанию|(?:in\s+)?ascending(?:\s+order)?|asc|від\s+меншого\s+до\s+більшого|(?:from\s+)?smallest\s+to\s+largest|rosnąco)|за\s+спаданням|[ув]\s+порядку\s+спадання|по\s+убыванию|(?:in\s+)?descending(?:\s+order)?|desc|від\s+більшого\s+до\s+меншого|(?:from\s+)?largest\s+to\s+smallest|malejąco)(?=$|[\s,.!?])/iu;
 
-function matchSort(message) {
-  if (!sortCommand.test(message)) return;
+function sheetCommandContext(message, command) {
+  if (!command.test(message)) return;
   const unquoted = outsideQuotes(message);
   const returning = returnVerb.exec(unquoted);
   const location = sheetLocation.exec(returning ? unquoted.slice(0,returning.index) : unquoted);
@@ -404,18 +404,30 @@ function matchSort(message) {
     body = message.slice(0,location.index) + space + sheet.rest;
     scan = unquoted.slice(0,location.index) + space + unquoted.slice(end);
   }
-  const action = sortCommand.exec(scan);
+  const action = command.exec(scan);
   if (!action) return;
   const prefix = body.slice(0,action.index).trim();
   const tail = body.slice(action.index + action[0].length).trimStart();
+  return {action,prefix,tail,sheetName,location,returning};
+}
+
+function readOnlyRangeCommand({prefix,tail,returning}) {
+  if (!isInstruction(prefix) || hypothetical.test(prefix) ||
+      /(?<![\p{L}\p{N}_])(?:як|как|how|why|what|whether|jak|не|ні|nie|not|never|don't|don’t|should|would|покажи|покажіть|покажите|show|describe|demonstrate|pokaż)(?![\p{L}\p{N}_])/iu.test(outsideQuotes(prefix)))
+    return true;
+  if (!returning && /(?:\b(?:show|list|display)\b.*\bin (?:the )?chat\b|(?:покажи|виведи)\s+.*?[ув]\s+чаті|без\s+зміни\s+(?:файлу|книги)|without\s+(?:editing|modifying)\s+(?:the\s+)?(?:file|workbook))/iu.test(outsideQuotes(tail)))
+    return true;
+  return false;
+}
+
+function matchSort(message) {
+  const ctx=sheetCommandContext(message,sortCommand);
+  if (!ctx) return;
+  const {action,prefix,tail,sheetName,location}=ctx;
   const rangeLabel = sortRangeLabel.exec(tail)[0];
   const ref = rangeAddress.exec(tail.slice(rangeLabel.length));
   if (!location && !ref && !/(?:рядк|стовп|діапазон|строк|столб|диапазон|rows?|column|range|wiersz|zakres)/iu.test(tail)) return;
-  if (!isInstruction(prefix) || hypothetical.test(prefix) ||
-      /(?<![\p{L}\p{N}_])(?:як|как|how|why|what|whether|jak|не|ні|nie|not|never|don't|don’t|should|would|покажи|покажіть|покажите|show|describe|demonstrate|pokaż)(?![\p{L}\p{N}_])/iu.test(outsideQuotes(prefix)))
-    return {action,ignored:true};
-  if (!returning && /(?:\b(?:show|list|display)\b.*\bin (?:the )?chat\b|(?:покажи|виведи)\s+.*?[ув]\s+чаті|без\s+зміни\s+(?:файлу|книги)|without\s+(?:editing|modifying)\s+(?:the\s+)?(?:file|workbook))/iu.test(outsideQuotes(tail)))
-    return {action,ignored:true};
+  if (readOnlyRangeCommand(ctx)) return {action,ignored:true};
   const plan = {operation:'sort_range',sheetName};
   const afterRange = tail.slice(rangeLabel.length + (ref?.[0].length || 0));
   const firstOrder = sortOrder.exec(afterRange);
@@ -440,10 +452,75 @@ function matchSort(message) {
   return {action,plan,error,sourceText:prefix+' '+rest.split(returnVerb,1)[0]};
 }
 
+const filterCommand = /(?<![\p{L}\p{N}_.-])(?:(?<clear>очисти|очистіть|скинь|скиньте|clear|reset)\s+(?:(?:the|цей)\s+)?(?:автофільтр|фільтр|autofilter|filter)|(?:застосуй(?:те)?|увімкни|apply)\s+(?:(?:an?|the)\s+)?(?:автофільтр|фільтр|autofilter|filter)|(?<bare>відфільтруй(?:те)?|filter))(?=\s|$)/iu;
+const filterRangeLabel = /^(?:(?:до|у|в|на|to|in|on|from|for)\s+)?(?:the\s+)?(?:(?:діапазон(?:у|і)?|range)\s+)?/iu;
+const filterKey = /^[\s,]*(?:(?:і|й|та|and|to)\s+)?(?:(?:покажи|покажіть|показати|показуй|відобрази|залиш|show|display|keep)\s+(?:(?:лише|тільки|only|the)\s+)*(?:рядки|rows)[,\s]+)?(?:(?:де|за|where|with|by)\s+)?(?:(?:значення|(?:the\s+)?values?)\s+)?(?:(?:[ву]|in)\s+)?(?:(?:стовпці|стовпцем|стовпчику|стовпчиком|стовпець|колонці|колонкою|колонка|column)\s+)?\$?([a-z]{1,3})(?![\p{L}\p{N}_$])/iu;
+const filterOperators = [
+  ['gte',/^(?:>=|≥|більш(?:е|ий)\s+(?:або|чи)\s+дорівнює\s+|не\s+менше(?:\s+(?:за|ніж))?\s+|(?:greater\s+than\s+or\s+equal\s+to|at\s+least)\s+)/iu],
+  ['lte',/^(?:<=|≤|менш(?:е|ий)\s+(?:або|чи)\s+дорівнює\s+|не\s+більше(?:\s+(?:за|ніж))?\s+|(?:less\s+than\s+or\s+equal\s+to|at\s+most)\s+)/iu],
+  ['eq',/^(?:=|дорівнює\s+|is\s+|equals?\s+(?:to\s+)?)/iu],
+  ['gt',/^(?:>|більш(?:е|ий)(?:\s+(?:за|ніж))?\s+|greater\s+than\s+)/iu],
+  ['lt',/^(?:<|менш(?:е|ий)(?:\s+(?:за|ніж))?\s+|less\s+than\s+)/iu],
+];
+
+function filterCondition(tail, english) {
+  const column=filterKey.exec(tail);
+  if (!column) return;
+  const comparison=tail.slice(column[0].length).trimStart().replace(/^is\s+(?=(?:at|less|greater|equal)\s)/iu,'');
+  for (const [filterOperator,pattern] of filterOperators) {
+    const operator=pattern.exec(comparison);
+    if (!operator) continue;
+    const literal=comparison.slice(operator[0].length).trimStart();
+    const quoted=quoteAtStart.exec(literal);
+    const number=english ? /^[+-]?\d+(?:\.\d+)?(?:e[+-]?\d+)?/iu : /^[+-]?\d+(?:[.,]\d+)?(?:e[+-]?\d+)?/iu;
+    const value=quoted || number.exec(literal);
+    if (!value) return;
+    const filterValue=quoted ? (quoted[5]===undefined ? quoted.slice(1).find(v=>v!==undefined) : quoted[5].replace(/''/gu,"'"))
+      : Number(value[0].replace(',','.'));
+    return {condition:{filterColumn:column[1].toUpperCase(),filterOperator,filterValue},rest:literal.slice(value[0].length)};
+  }
+}
+
+function matchFilter(message) {
+  const ctx=sheetCommandContext(message,filterCommand);
+  if (!ctx) return;
+  const {action,prefix,tail,sheetName,location,returning}=ctx;
+  const label=filterRangeLabel.exec(tail)[0];
+  const ref=rangeAddress.exec(tail.slice(label.length));
+  // General requests to filter/search/extract records for an answer keep their analysis path.
+  if (action.groups.bare && (!ref || !location && !returning)) return;
+  if (!ref && !location && !/діапазон|\brange\b/iu.test(tail)) return;
+  if (readOnlyRangeCommand(ctx)) return {action,ignored:true};
+  const plan={operation:'filter_range',sheetName,filterMode:action.groups.clear?'clear':'apply'};
+  let rest=tail.slice(label.length+(ref?.[0].length||0)), error;
+  if (plan.filterMode==='apply') {
+    const parsed=filterCondition(rest,/^[a-z]/iu.test(action[0]));
+    if (parsed) {
+      Object.assign(plan,parsed.condition);
+      rest=parsed.rest;
+    } else error='XLSX_FILTER_RANGE_SCOPE';
+  }
+  const suffix=rest.replace(inWorkbook,'').trim();
+  const output=copyRequest.exec(/^[.!?]*$/u.test(suffix)?'':suffix);
+  if (!validWorkbookLead(prefix) || !validSheetName(sheetName) || !ref || !output) error='XLSX_FILTER_RANGE_SCOPE';
+  if (!error) {
+    try {
+      const input=ref[0].replace(/\s/gu,'').toUpperCase();
+      const shape=require('./filterGeometry').filterGeometry({...plan,filterRange:input});
+      plan.filterRange=shape.filterRange;
+      if (output.groups?.filename)
+        plan.requestedFilename=require('../files/validation').safeName(output.groups.filename.replace(/^[«"]|[»"]$/gu,''));
+    } catch (cause) { error=cause.fileError==='XLSX_FILTER_RANGE_LIMIT'?cause.fileError:'XLSX_FILTER_RANGE_SCOPE'; }
+  }
+  return {action,plan,error,sourceText:prefix+' '+rest.split(returnVerb,1)[0]};
+}
+
 function match(message) {
   // The two cell literals are case sensitive and must retain their original Unicode representation.
   const replace = matchFindReplace(message);
   if (replace) return replace;
+  const filter=matchFilter(message);
+  if (filter) return filter;
   message = message.normalize('NFC');
   const sort = matchSort(message);
   if (sort) return sort;

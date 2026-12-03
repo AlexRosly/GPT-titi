@@ -22,6 +22,7 @@ function sheetTool(name,description) {
   parameters:object({fileId:str,sourceChecksum:str,filename:str})}};
 }
 const structural = new Map([
+ ['filter_range',{adapter:'xlsx-filter-range-v1',tool:sheetTool('filter_xlsx_range','Apply or clear a native Excel AutoFilter for a single header-inclusive range on one worksheet. The server binds the action, range, column and criterion from the user request. Preserve the records and report row visibility.')}],
  ['sort_range',{adapter:'xlsx-sort-range-v1',tool:sheetTool('sort_xlsx_range','Sort complete records in a single data rectangle on one worksheet using the requested column and direction. Equal keys retain their previous order. The server binds the data rows, key column and sort direction from the user request.')}],
  ['find_replace',{adapter:'xlsx-find-replace-v1',tool:sheetTool('find_replace_xlsx','Replace every exact, case-sensitive whole text-cell match on the specified sheet or rectangle. The server binds both literal strings and the range from the user request. Skip formulas and non-text cells.')}],
  ['fill_range',{adapter:'xlsx-fill-range-v1',tool:sheetTool('fill_xlsx_range','Fill a single rectangle down from its top row or right from its left column using existing cells, styles and translated formulas. The range and direction are bound to the request.')}],

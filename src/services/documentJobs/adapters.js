@@ -15,6 +15,12 @@ function excelSummary(r) {
   return changed + skipped + verified + ` Cleared cached results for ${calculation.unverifiedCount} formulas requiring native calculation, including ${pending}. Open the copy in Excel, run a full recalculation and save it to refresh these results.`;
 }
 const sheetSummaries = new Map([
+  ['xlsx-filter-range-v1',{count:'checkedSheets',text:r=>{
+    const scope='На аркуші «'+r.sheetName+'» у діапазоні '+r.filterRange;
+    const action=r.filterMode==='clear'?' активних умов автофільтра немає.':' діє автофільтр за стовпцем '+r.filterColumn+'.';
+    const rows=' Рядків даних — '+r.dataRows+', видимих — '+r.visibleRows+', прихованих — '+r.hiddenRows+'.';
+    return scope+action+rows+(r.verifiedFormulas?' Перевірено результатів формул у книзі — '+r.verifiedFormulas+'.':'');
+  }}],
   ['xlsx-sort-range-v1',{count:'checkedSheets',text:r=>{
     const order=r.direction==='asc'?'за зростанням':'за спаданням';
     const scope='На аркуші «'+r.sheetName+'» рядки '+r.sortRange;

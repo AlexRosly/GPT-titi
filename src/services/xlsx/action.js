@@ -16,6 +16,16 @@ async function run({turn,token,model,call,available,signal,completionAllowed}){
   if(args.filename.normalize('NFC').toLowerCase()===file.originalName.normalize('NFC').toLowerCase())throw fail('XLSX_NEW_FILENAME_REQUIRED');
   if(structure){
    args.sheetName=turn.xlsxEditPlan.sheetName;
+   if(turn.xlsxEditPlan.operation==='filter_range'){
+    const plan=turn.xlsxEditPlan;
+    args.filterRange=plan.filterRange;
+    args.filterMode=plan.filterMode;
+    if(plan.filterMode==='apply'){
+     args.filterColumn=plan.filterColumn;
+     args.filterOperator=plan.filterOperator;
+     args.filterValue=plan.filterValue;
+    }
+   }
    if(turn.xlsxEditPlan.fromSheet!==undefined)args.fromSheet=turn.xlsxEditPlan.fromSheet;
    if(turn.xlsxEditPlan.operation==='sort_range'){
     args.sortRange=turn.xlsxEditPlan.sortRange;

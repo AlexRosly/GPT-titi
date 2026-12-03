@@ -915,6 +915,74 @@ for (const apiMode of ['chat_completions','responses']) {
     assert.equal(sortedBook.getWorksheet('Контроль').getCell('G4').result,820.13);
     const alreadySorted=await sortRows(sortedItems,[],'already-sorted.xlsx',0);
     assert.deepEqual(alreadySorted.buffer,sortedItems.buffer);
+
+    editTool='filter_xlsx_range';
+    const filterChat=useAttachment ? await models.ChatConversation.create({user:user.id,modelId}) : sortChat;
+    const filterFiles=useAttachment ? [{fileId:alreadySorted.file.id,storage:'private'}] : [];
+    const filterScope={operation:'filter_range',sheetName:'Копія листопада',filterRange:'A1:D3'};
+    const {metadata,main,one,children,attr}=require('../../src/services/xlsx/structureXml');
+    async function filterRows(source,files,prompt,filename,criteria,hiddenRows) {
+      structuralSteps(source,'provider-suggestion.xlsx');
+      const id=await send(prompt,undefined,files,filterChat);
+      const turn=await models.ChatTurn.findOne({turnId:id});
+      const requested={...filterScope,...criteria};
+      assert.deepEqual(turn.xlsxEditPlan,{...requested,requestedFilename:filename,
+        sourceFileId:source.file.id,sourceChecksum:source.file.checksum});
+      const jobs=await Job.find({turn:turn._id});
+      assert.equal(jobs.length,1);
+      const [job]=jobs;
+      assert.equal(job.adapter,'xlsx-filter-range-v1');
+      assert.equal(job.plan.filename,filename);
+      assert.equal(String(job.sourceFile),source.file.id);
+      assert.equal(job.sourceChecksum,source.file.checksum);
+      await queue.runOnce();
+      await worker.recoverExpired();
+      await worker.recoverExpired();
+      const result=await attachment(id);
+      assert.equal(result.file.originalName,filename);
+      assert.equal(await File.countDocuments({user:user.id,originalName:filename}),1);
+      const report=result.file.documentEdit;
+      for (const [field,value] of Object.entries(requested)) assert.equal(report[field],value,field);
+      assert.equal(report.sourceFileId,source.file.id);
+      assert.equal(report.sourceChecksum,source.file.checksum);
+      assert.equal(report.resultChecksum,result.file.checksum);
+      assert.equal(report.rangeVerified,true);
+      assert.equal(report.dataRows,2);
+      assert.equal(report.hiddenRows,hiddenRows);
+      assert.equal(report.visibleRows,2-hiddenRows);
+
+      const outputBook=new (require('exceljs').Workbook)();
+      await outputBook.xlsx.load(result.buffer);
+      const filteredSheet=outputBook.getWorksheet('Копія листопада');
+      for (const rowNumber of [1,2,3]) {
+        assert.deepEqual(filteredSheet.getRow(rowNumber).values,expenses.getRow(rowNumber).values);
+        assert.equal(Boolean(filteredSheet.getRow(rowNumber).hidden),hiddenRows===1 && rowNumber===3);
+      }
+      for (const address of ['C2','C3','D2','D3']) assert.equal(filteredSheet.getCell(address).numFmt,'0.00');
+      assert.deepEqual(outputBook.getWorksheet('Підсумок').getCell('B2').value,sortedBook.getWorksheet('Підсумок').getCell('B2').value);
+      assert.equal(outputBook.getWorksheet('Контроль').getCell('B6').value,'Блокнот');
+      const parts=engine.load(result.buffer);
+      const sheetXml=engine.sheetData(parts,'Копія листопада').xml;
+      const nativeFilter=one(metadata(sheetXml,main,'worksheet'),main,'autoFilter');
+      assert.equal(attr(nativeFilter,'ref'),'A1:D3');
+      if (criteria.filterMode==='apply') {
+        const column=one(nativeFilter,main,'filterColumn');
+        assert.equal(attr(column,'colId'),'1');
+        const condition=one(one(column,main,'customFilters'),main,'customFilter');
+        assert.equal(attr(condition,'operator'),'greaterThanOrEqual');
+        assert.equal(attr(condition,'val'),'3');
+      } else {
+        assert.equal(children(nativeFilter,main,'filterColumn').length,0);
+      }
+      assert.deepEqual((await store.read(user.id,source.file.id)).buffer,source.buffer);
+      return result;
+    }
+    const filtered=await filterRows(alreadySorted,filterFiles,
+      'На аркуші «Копія листопада» застосуй автофільтр до діапазону A1:D3 і покажи лише рядки, де значення у стовпці B більше або дорівнює 3. Поверни файл під назвою GPTiti_filter_range_test.xlsx.',
+      'GPTiti_filter_range_test.xlsx',{filterMode:'apply',filterColumn:'B',filterOperator:'gte',filterValue:3},1);
+    await filterRows(filtered,[],
+      'На аркуші «Копія листопада» очисти фільтр у діапазоні A1:D3 і поверни файл під назвою GPTiti_clear_filter_test.xlsx.',
+      'GPTiti_clear_filter_test.xlsx',{filterMode:'clear'},0);
     assert.equal(steps.length,0);
   });
 }

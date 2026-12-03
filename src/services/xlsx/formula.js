@@ -16,12 +16,39 @@ const reference = /^(?:(('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!))?(\$?)([A-Z]{
 const referenceError = /^(?:(?:'(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?#REF!/iu;
 // These functions have explicit inputs. Their references can be indexed even
 // though this numeric evaluator cannot produce their results.
-const staticFunctions = new Set(['ABS','AVERAGE','MIN','MAX','COUNT','COUNTA','PRODUCT','COUNTIF','COUNTIFS','MATCH']);
-const computedFunctions = new Set(['SUM','ROUND','SUMPRODUCT','IF','IFERROR']);
+const staticFunctions = new Set(['ABS','AVERAGE','MIN','MAX','COUNT','COUNTA','PRODUCT','COUNTIF','MATCH']);
+const computedFunctions = new Set(['SUM','ROUND','SUMPRODUCT','IF','IFERROR','SUMIFS','COUNTIFS']);
 const comparisons = ['<>','<=','>=','=','<','>'];
 const maxReferences = 1000000;
 // A calculation error may include the address of the referenced formula that raised it.
 const excelError = /^XLSX_FORMULA_(?:DIV_ZERO|NUMERIC_ERROR|REF_ERROR|INPUT_ERROR)(?: \([\s\S]*\))?$/u;
+
+const criteriaFunctions = new Set(['SUMIFS','COUNTIFS']);
+const quotedCriterion = /^"((?:[^"]|"")*)"/;
+const numericCriterion = /^(<>|<=|>=|=|<|>)?([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)$/i;
+
+function rangeBounds(node) {
+  const from = node.from || node, to = node.to || node;
+  return {sheet:from.sheet, row:Math.min(from.r,to.r), column:Math.min(from.c,to.c),
+    height:Math.abs(from.r-to.r)+1, width:Math.abs(from.c-to.c)+1};
+}
+
+function validCriteriaArgs(name,args) {
+  const sum = name === 'SUMIFS', start = sum ? 1 : 0;
+  const pairs = (args.length-start)/2;
+  if (!Number.isInteger(pairs) || pairs < 1 || pairs > 127) return false;
+  let shape;
+  return args.every((arg,index) => {
+    if (arg.kind === 'refError') return true;
+    if (index >= start && (index-start)%2 === 1)
+      return ['number','criterion','ref'].includes(arg.kind) ||
+        arg.kind === 'unary' && arg.child.kind === 'number';
+    if (arg.kind !== 'range' && arg.kind !== 'ref') return false;
+    const bounds = rangeBounds(arg);
+    if (!shape) shape = bounds;
+    return bounds.width === shape.width && bounds.height === shape.height;
+  });
+}
 
 // Scalar conditionals cannot represent a spill. Ranges inside SUM and SUMPRODUCT
 // are aggregated, including SUMPRODUCT's supported vectorized ROUND argument.
@@ -85,7 +112,26 @@ function parse(input, dc = 0, dr = 0, dependenciesOnly = false, visitReference, 
         if (name === 'IFERROR') guardedRefError = true;
         const args = [argument(name === 'IF')];
         guardedRefError = outerRefError;
-        while (take(',')) args.push(argument(false));
+        while (take(',')) {
+          skip();
+          const isCriterion = criteriaFunctions.has(name) && args.length%2 === (name === 'SUMIFS' ? 0 : 1);
+          const literal = isCriterion && quotedCriterion.exec(source.slice(pos));
+          if (!literal) {
+            args.push(argument(false));
+            continue;
+          }
+          const parsed = numericCriterion.exec(literal[1]);
+          if (!parsed || !Number.isFinite(Number(parsed[2]))) {
+            if (!dependenciesOnly) invalid();
+            calculable = false;
+          }
+          expression += literal[0]; pos += literal[0].length;
+          args.push({kind:'criterion',op:parsed?.[1] || '=',value:Number(parsed?.[2])});
+        }
+        if (criteriaFunctions.has(name) && !validCriteriaArgs(name,args)) {
+          if (!dependenciesOnly) invalid();
+          calculable = false;
+        }
         if (!take(')') || (name === 'ROUND' && args.length !== 2) || (name === 'SUMPRODUCT' && args.length !== 1)) invalid();
         if (name === 'IF' || name === 'IFERROR') {
           const arity = name === 'IF' ? 3 : 2;
@@ -160,6 +206,82 @@ function equalNumbers(a,b) {
   if (Math.abs(a-b) > Math.max(Math.abs(a),Math.abs(b))*1e-14) return false;
   return a.toExponential(14) === b.toExponential(14);
 }
+function compareNumbers(a,op,b) {
+  const order = equalNumbers(a,b) ? 0 : Math.sign(a-b);
+  switch (op) {
+    case '=': return order === 0;
+    case '<>': return order !== 0;
+    case '<': return order < 0;
+    case '<=': return order <= 0;
+    case '>': return order > 0;
+    case '>=': return order >= 0;
+    default: return invalid();
+  }
+}
+
+function numericSum() {
+  let total = 0, correction = 0;
+  return {
+    add(value) {
+      const next = numeric(total+value);
+      correction += Math.abs(total) >= Math.abs(value) ? (total-next)+value : (value-next)+total;
+      total = next;
+    },
+    result() { return numeric(total+correction); },
+  };
+}
+
+// The criterion expressions apply to the entire range. Only matching positions
+// contribute a value from the sum range, including any Excel error in that value.
+function evaluateCriteria({name,args},read) {
+  const sum = name === 'SUMIFS', conditions = [];
+  if (args.some(arg => arg.kind === 'refError')) throw fail('XLSX_FORMULA_REF_ERROR');
+  // A missing sheet is invalid even when no row reaches that criterion or sum.
+  if (read.validateSheet) for (const arg of args) {
+    const sheet = (arg.from || arg).sheet;
+    if (sheet) read.validateSheet(sheet);
+  }
+  let reads = 0;
+  function cell(ref) {
+    if (++reads > maxReferences) throw fail('XLSX_FORMULA_LIMIT');
+    return read(ref);
+  }
+  for (let i = sum ? 1 : 0; i < args.length; i += 2) {
+    const arg = args[i+1];
+    const condition = arg.kind === 'criterion' ? arg : {op:'=',value:scalar(evaluate(arg,cell))};
+    conditions.push({range:rangeBounds(args[i]), op:condition.op, value:condition.value});
+  }
+  const output = sum ? rangeBounds(args[0]) : conditions[0].range;
+  const {width,height} = output;
+  if (width*height > maxReferences) throw fail('XLSX_FORMULA_LIMIT');
+  function at(range,row,column) {
+    return cell({sheet:range.sheet, r:range.row+row, c:range.column+column});
+  }
+  function matches(condition,row,column) {
+    let candidate;
+    try { candidate = at(condition.range,row,column); }
+    catch (error) {
+      // Matching a criterion against error-valued cells is outside this numeric subset.
+      if (excelError.test(error.fileError)) invalid();
+      throw error;
+    }
+    if (candidate === null) return condition.op === '<>';
+    return compareNumbers(scalar(candidate),condition.op,condition.value);
+  }
+  const total = numericSum();
+  let count = 0;
+  for (let row = 0; row < height; row++) {
+    for (let column = 0; column < width; column++) {
+      if (!conditions.every(condition => matches(condition,row,column))) continue;
+      count++;
+      if (!sum) continue;
+      const value = at(output,row,column);
+      if (typeof value === 'number' || typeof value === 'boolean') total.add(Number(value));
+    }
+  }
+  return sum ? total.result() : count;
+}
+
 function rounded(value, places) {
   if (!Number.isInteger(places) || Math.abs(places) > 15) invalid();
   // Normalize binary products to 15 significant decimal digits before rounding a midpoint.
@@ -189,17 +311,7 @@ function evaluate(tree, read, vectorRound = false) {
     }
     case 'comparison': {
       const a = scalar(evaluate(tree.left,read)), b = scalar(evaluate(tree.right,read));
-      // Excel compares decimal values at 15 significant digits, including computed inputs.
-      const order = equalNumbers(a,b) ? 0 : Math.sign(a-b);
-      switch (tree.op) {
-        case '=': return order === 0;
-        case '<>': return order !== 0;
-        case '<': return order < 0;
-        case '<=': return order <= 0;
-        case '>': return order > 0;
-        case '>=': return order >= 0;
-        default: return invalid();
-      }
+      return compareNumbers(a,tree.op,b);
     }
     case 'binary': {
       const a = scalar(evaluate(tree.left,read)), b = scalar(evaluate(tree.right,read));
@@ -223,6 +335,7 @@ function evaluate(tree, read, vectorRound = false) {
           return scalar(evaluate(tree.args[1],read));
         }
       }
+      if (criteriaFunctions.has(tree.name)) return evaluateCriteria(tree,read);
       const values = tree.args.map(arg => evaluate(arg,read,tree.name === 'SUMPRODUCT'));
       if (tree.name === 'ROUND') {
         const [value, places] = values;
@@ -230,14 +343,11 @@ function evaluate(tree, read, vectorRound = false) {
         if (Array.isArray(value) && !vectorRound) invalid();
         return Array.isArray(value) ? value.map(round) : round(value);
       }
-      let total = 0, correction = 0;
+      const total = numericSum();
       for (const group of values) for (const value of Array.isArray(group) ? group : [group]) {
-        if (typeof value !== 'number') continue;
-        const next = numeric(total + value);
-        correction += Math.abs(total) >= Math.abs(value) ? (total-next)+value : (value-next)+total;
-        total = next;
+        if (typeof value === 'number') total.add(value);
       }
-      return numeric(total+correction);
+      return total.result();
     }
     default: return invalid();
   }
@@ -255,7 +365,7 @@ function atCell(sheet, address, operation) {
 
 // A new workbook and an edit use different sources for input cells. Both walk
 // the same numeric dependency graph and calculate each formula only once.
-function workbookCalculator(readReference, allowRefError = false) {
+function workbookCalculator(readReference, allowRefError = false, validateSheet) {
   const active = new Set();
   let visits = 0;
   return function calculate(item) {
@@ -265,10 +375,12 @@ function workbookCalculator(readReference, allowRefError = false) {
       if (active.size > 256) throw fail('XLSX_FORMULA_LIMIT');
       active.add(item);
       try {
-        item.result = scalar(evaluate(item.formula.tree, ref => {
+        const read = ref => {
           if (++visits > maxReferences) throw fail('XLSX_FORMULA_LIMIT');
           return readReference(item, ref, calculate);
-        }));
+        };
+        read.validateSheet = validateSheet;
+        item.result = scalar(evaluate(item.formula.tree,read));
         return item.result;
       } catch (error) {
         if (!allowRefError || error.fileError!=='XLSX_FORMULA_REF_ERROR') throw error;

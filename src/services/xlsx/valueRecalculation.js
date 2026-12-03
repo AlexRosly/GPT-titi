@@ -177,13 +177,17 @@ function build(book, originalSheet, selection, operations, expectedChanges) {
     if (precisionAsDisplayed) throw fail('XLSX_FORMULA_PRECISION_AS_DISPLAYED');
     item.busy = true;
     try {
-      item.result = formula.scalar(formula.evaluate(item.parsed.tree,ref=>{
+      const read = ref => {
         const {state,address} = locate(item,ref);
         if (!state) throw fail('XLSX_FORMULA_SHEET_NOT_FOUND');
         const driver = state.drivers.get(address);
         if (driver) return calculate(driver,depth+1);
         return inputValue(readCell(state,ref.r,ref.c));
-      }));
+      };
+      read.validateSheet = name => {
+        if (!sheets.has(name.toUpperCase())) throw fail('XLSX_FORMULA_SHEET_NOT_FOUND');
+      };
+      item.result = formula.scalar(formula.evaluate(item.parsed.tree,read));
       return item.result;
     } catch (error) {
       if (error.fileError) item.problem = error.fileError;

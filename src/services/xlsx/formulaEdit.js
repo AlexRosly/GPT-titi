@@ -146,7 +146,9 @@ function build(book, requested, selection, {allowRefError=false}={}) {
     if (dep.affected) item.affected = true;
     if (allowRefError && result==='#REF!') throw fail('XLSX_FORMULA_REF_ERROR');
     return result;
-  },allowRefError);
+  },allowRefError,name => {
+    if (!sheets.has(name.toUpperCase())) throw fail('XLSX_FORMULA_SHEET_NOT_FOUND');
+  });
   let verifiedCount = 0;
   for (const item of allFormulas) {
     calculate(item);

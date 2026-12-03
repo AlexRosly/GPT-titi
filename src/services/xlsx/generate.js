@@ -29,6 +29,8 @@ function calculateFormulas(sheets, formulas) {
     const input = source.rows[ref.r - 1]?.[ref.c - 1] ?? null;
     if (input?.type === 'formula') return calculateDependency(formulas.get(input));
     return input?.type === 'number' ? input.value : input;
+  }, false, name => {
+    if (!byName.has(name.toLowerCase())) throw fail('XLSX_FORMULA_SHEET_NOT_FOUND');
   });
   for (const item of formulas.values()) {
     item.cell.value = {formula: item.formula.expression, result: calculate(item)};

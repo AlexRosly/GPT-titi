@@ -987,14 +987,14 @@ for (const apiMode of ['chat_completions','responses']) {
     editTool='edit_xlsx';
     const formulaSheet='Копія листопада';
     const formulaChat=useAttachment ? await models.ChatConversation.create({user:user.id,modelId}) : filterChat;
-    async function editConditionalBook(source,message,filename,range,operations,files=[]) {
+    async function editConditionalBook(source,message,filename,range,operations,files=[],chat=formulaChat) {
       expectedSource=source.file.id;
       const inspect={fileId:expectedSource,sheet:formulaSheet,range,where:null,offset:0};
       const {selection}=engine.inspect(engine.load(source.buffer),inspect);
       steps.push({name:'inspect_xlsx',firstInspection:true,args:inspect},
         {name:editTool,args:{fileId:expectedSource,sourceChecksum:source.file.checksum,filename:'suggested.xlsx',
           selectionId:selection.id,expectedRows:selection.matchingRows,operations}});
-      const id=await send(message,undefined,files,formulaChat);
+      const id=await send(message,undefined,files,chat);
       const turn=await models.ChatTurn.findOne({turnId:id});
       assert.equal(turn.xlsxEditPlan.sourceFileId,expectedSource);
       assert.equal(turn.xlsxEditPlan.sourceChecksum,source.file.checksum);
@@ -1023,9 +1023,13 @@ for (const apiMode of ['chat_completions','responses']) {
       'GPTiti_if_iferror_test.xlsx','B2:F3',formulas,useAttachment ? [{fileId:cleared.file.id,storage:'private'}] : []);
     assert.equal(conditional.file.documentEdit.formulaTargets,4);
     assert.equal(conditional.file.documentEdit.verifiedFormulas,4);
+    // Fork from the same result. Exercise a fresh attachment in one chat protocol and history in the other.
+    const attachedFormulaChat=await models.ChatConversation.create({user:user.id,modelId});
+    const conditionalFiles=[{fileId:conditional.file.id,storage:'private'}];
     const updated=await editConditionalBook(conditional,
       'У попередній книзі на аркуші «Копія листопада» зміни кількість у B3 з 2 на 4. Поверни файл під назвою GPTiti_if_iferror_recalc.xlsx.',
-      'GPTiti_if_iferror_recalc.xlsx','B3',[{type:'set_value',column:'B',value:4,expected:null}]);
+      'GPTiti_if_iferror_recalc.xlsx','B3',[{type:'set_value',column:'B',value:4,expected:null}],
+      useAttachment?[]:conditionalFiles,useAttachment?formulaChat:attachedFormulaChat);
     assert.equal(updated.file.documentEdit.changed,1);
     assert.equal(updated.file.documentEdit.valueRecalculation.verifiedCount,3);
     assert.equal(updated.file.documentEdit.valueRecalculation.unverifiedCount,0);
@@ -1053,6 +1057,37 @@ for (const apiMode of ['chat_completions','responses']) {
           assert.equal(result.getCell(cell.address).numFmt,cell.numFmt);
         }));
       }
+    }
+    const criteriaChat=useAttachment?attachedFormulaChat:formulaChat;
+    const criteriaOperations=[
+      {type:'set_formula',range:'G2:G3',formula:'=SUMIFS($D$2:$D$3,$B$2:$B$3,B2,$C$2:$C$3,"<10")'},
+      {type:'set_formula',range:'H2:H3',formula:'=COUNTIFS($B$2:$B$3,B2,$C$2:$C$3,"<10")'},
+    ];
+    const grouped=await editConditionalBook(conditional,
+      'У попередній книзі на аркуші «Копія листопада» зміни клітинки G2:H3. У G2 запиши =SUMIFS($D$2:$D$3,$B$2:$B$3,B2,$C$2:$C$3,"<10"), у H2 запиши =COUNTIFS($B$2:$B$3,B2,$C$2:$C$3,"<10"). У рядку 3 змісти відносні посилання на один рядок вниз. Поверни файл під назвою GPTiti_sumifs_countifs_test.xlsx.',
+      'GPTiti_sumifs_countifs_test.xlsx','B2:H3',criteriaOperations,useAttachment?conditionalFiles:[],criteriaChat);
+    assert.equal(grouped.file.documentEdit.formulaTargets,4);
+    assert.equal(grouped.file.documentEdit.verifiedFormulas,4);
+    const repriced=await editConditionalBook(grouped,
+      'У попередній книзі на аркуші «Копія листопада» зміни ціну в C3 на 9. Поверни файл під назвою GPTiti_criteria_recalc.xlsx.',
+      'GPTiti_criteria_recalc.xlsx','C3',[{type:'set_value',column:'C',value:9,expected:null}],[],criteriaChat);
+    assert.equal(repriced.file.documentEdit.changed,1);
+    assert.equal(repriced.file.documentEdit.valueRecalculation.unverifiedCount,0);
+    for (const [output,price,folderSum,folderCount] of [[grouped,10.25,0,0],[repriced,9,18,1]]) {
+      const workbook=new (require('exceljs').Workbook)();
+      await workbook.xlsx.load(output.buffer);
+      const sheet=workbook.getWorksheet(formulaSheet);
+      assert.equal(sheet.getCell('C3').value,price);
+      assert.equal(sheet.getCell('D3').result,2*price);
+      assert.equal(sheet.getCell('F3').result,-1);
+      for (const [row,sum,count] of [[2,13.5,1],[3,folderSum,folderCount]]) {
+        assert.equal(sheet.getCell('G'+row).formula,`SUMIFS($D$2:$D$3,$B$2:$B$3,B${row},$C$2:$C$3,"<10")`);
+        assert.equal(sheet.getCell('H'+row).formula,`COUNTIFS($B$2:$B$3,B${row},$C$2:$C$3,"<10")`);
+        assert.equal(sheet.getCell('G'+row).result,sum);
+        assert.equal(sheet.getCell('H'+row).result,count);
+      }
+      assert.equal(workbook.getWorksheet('Підсумок').getCell('B2').result,13.5);
+      assert.equal(workbook.getWorksheet('Контроль').getCell('G4').result,820.13);
     }
     assert.equal(steps.length,0);
   });

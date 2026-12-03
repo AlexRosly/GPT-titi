@@ -1,5 +1,6 @@
 // Bind explicit edits of a previous or attached workbook to an immutable source at admission.
 const store = require('../files/store');
+const {safeErrorCode} = require('../files/validation');
 const normalize = text => text.normalize('NFC').toLowerCase();
 const isWorkbook = file => file?.storage === 'private' && file.fileId && /\.xlsx$/i.test(file.originalName);
 const word = pattern => new RegExp(`(?<![\\p{L}\\p{N}_])(?:${pattern})(?![\\p{L}\\p{N}_])`, 'u');
@@ -89,7 +90,8 @@ async function atAdmission({message, attached, prior, model, user, session, outp
   throw Object.assign(new Error(error), {protocolError:require('../chatDeliveryV2/protocol').errorFor(error)});
 }
 
-function unverified(turn, reason = 'XLSX_COPY_UNVERIFIED') {
+function unverified(turn, rawReason) {
+  const reason = safeErrorCode(rawReason) || 'XLSX_COPY_UNVERIFIED';
   const state = turn.computeState || {};
   const structureMessages = {
     XLSX_SHEET_EXISTS:'У книзі вже є аркуш із такою назвою. Вкажіть іншу назву.',
@@ -178,6 +180,11 @@ function unverified(turn, reason = 'XLSX_COPY_UNVERIFIED') {
     XLSX_FILTER_RANGE_FEATURE:'Наявний фільтр, налаштування видимості рядків або об’єкт аркуша перешкоджають застосуванню цієї команди.',
     XLSX_FILTER_RANGE_KEY:'Редактор не зміг перевірити значення у стовпці фільтра.',
   };
+  const editMessages = {
+    XLSX_EDIT_NOT_SUBMITTED:'Книгу перевірено, але редагування не було запущено. Оновлену копію не створено.',
+    XLSX_BLANK_NOT_CONFIRMED:'Редактор не зміг підтвердити, що клітинка, яку потрібно залишити порожньою, справді порожня. Копію не створено.',
+    XLSX_FORMULA_UNSUPPORTED:'Редактор не підтримує одну із запитаних формул у цій книзі (XLSX_FORMULA_UNSUPPORTED).',
+  };
   const text = reason === 'USER_CANCELLED' ? 'Редагування книги зупинено.' : turn.xlsxEditPlan?.operation==='filter_range'
     ? filterMessages[reason] || 'Редактор не зміг перевірити видимість рядків або результати формул у книзі.'
     : turn.xlsxEditPlan?.operation==='sort_range'
@@ -204,7 +211,7 @@ function unverified(turn, reason = 'XLSX_COPY_UNVERIFIED') {
     ? renameMessages[reason] || structureMessages[reason] || 'Редактор не підтвердив перейменування аркуша. Копію не видано.'
     : turn.xlsxEditPlan?.operation === 'append_sheet'
     ? structureMessages[reason] || 'Редактор не підтвердив додавання порожнього аркуша. Копію не видано.' :
-    `Редактор не підтвердив збереження копії (${reason}). Уточніть потрібну клітинку або назву рядка та стовпця.`;
+    editMessages[reason] || `Редактор не підтвердив збереження оновленої книги (${reason}).`;
   return {assistantText:text, computation:{kind:'document', status:'partial', reason, files:[], runs:state.runs, executionMs:state.executionMs}};
 }
 
@@ -308,7 +315,16 @@ function publication(turn) {
       !report.resultChecksum || report.sourceChecksum !== turn.xlsxEditPlan.sourceChecksum || state.pending !== false ||
       state.lastActionFailed || turn.responseState?.pending || turn.cancelRequestedAt || result?.status !== 'completed' ||
       state.files?.length !== 1 || result.files?.length !== 1 || state.files[0].fileId !== result.files[0].fileId) {
-    return unverified(turn, result?.reason || state.lastActionError);
+    let reason = safeErrorCode(result?.reason);
+    if (!reason || reason === 'XLSX_EDIT_NOT_SUBMITTED' && state.lastActionFailed) {
+      reason = safeErrorCode(state.lastActionError) || reason;
+    }
+    if (!reason && !job && result?.status === 'completed' && state.pending === false &&
+        state.lastActionFailed === false && !turn.responseState?.pending && !turn.cancelRequestedAt &&
+        !state.files?.length && !result.files?.length && (state.xlsxSelections || state.xlsxWorkbookInspection)) {
+      reason = 'XLSX_EDIT_NOT_SUBMITTED';
+    }
+    return unverified(turn, reason);
   }
   if (!matchesStructure(turn.xlsxEditPlan,report)) return unverified(turn);
   const adapter = require('./policy').structureFor(turn.xlsxEditPlan)?.adapter || 'xlsx-v1';

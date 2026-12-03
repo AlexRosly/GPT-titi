@@ -558,7 +558,7 @@ const processTurn = async (claimed) => {
       fileTools.parallel_tool_calls = false;
       const structure = xlsx.structureFor(turn.xlsxEditPlan);
       const editInstructions = structure ? 'Inspect the workbook index with sheet=null, range=null, where=null, offset=0. Then use ' +
-        structure.tool.function.name + ' to return the requested copy.' : xlsx.instructions;
+        structure.tool.function.name + ' to return the requested copy.' : xlsx.instructions + require('../xlsx/explicitFormulaEdit').instructions(turn);
       messages[0].content += ' Inspect and edit the original workbook using the following source. ' + editInstructions +
         '\nCOMPUTATION_FILES: ' + JSON.stringify(computeFiles);
       if (turn.outputFile) messages[0].content += '\nRequested output filename: ' + JSON.stringify(turn.outputFile.filename);

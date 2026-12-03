@@ -292,8 +292,9 @@ for (const apiMode of ['chat_completions','responses']) {
     const manifest = require('../xlsx/fixtures').creationManifest();
     const steps = [{name:'create_file',args:{filename:'new.xlsx',content:JSON.stringify(manifest),summary:'Книга готова'}}];
     if (apiMode === 'responses') steps.push({text:'Книга готова'});
-    let callId = 0, expectedSource = null, editTool = 'edit_xlsx';
+    let callId = 0, requests = 0, expectedSource = null, editTool = 'edit_xlsx';
     function next(request) {
+      requests++;
       const step = steps.shift();
       assert.ok(step,'Unexpected provider request');
       const names = (request.tools || []).map(tool => (tool.function || tool).name);
@@ -306,12 +307,27 @@ for (const apiMode of ['chat_completions','responses']) {
         }
       }
       if (step.afterScopeError) assert.match(JSON.stringify(request.messages || request.input), /XLSX_SINGLE_ROW_REQUIRED/);
+      if (step.expectedChoice) assert.equal(request.tool_choice?.function?.name || request.tool_choice?.name,step.expectedChoice);
+      if (step.onlyWhenForced && (request.tool_choice?.function?.name || request.tool_choice?.name) !== step.name) {
+        // Reproduce a provider which stops in auto mode after a successful read.
+        return {text:'Огляд книги завершено.'};
+      }
       if (!step.name) return step;
       const tool = request.tools?.map(tool => tool.function || tool).find(tool => tool.name === step.name);
       if (step.attemptRegeneration) assert.ok(!tool, 'generic generation must be unavailable');
       else assert.ok(tool,step.name+' must be offered in this turn');
       if (step.name === 'create_file' && !step.attemptRegeneration) assert.match(tool.description, /"type":"formula"/);
-      return {id:'call-'+(++callId),type:'function',function:{name:step.name,arguments:JSON.stringify(step.args)}};
+      let args=step.args;
+      if (step.useBlankSelection) {
+        const output=apiMode==='responses'
+          ? request.input.findLast(item=>item.type==='function_call_output').output
+          : request.messages.findLast(item=>item.role==='tool').content;
+        const inspection=JSON.parse(output).data;
+        assert.deepEqual(inspection.items.map(item=>item.cells),[[],[]]);
+        assert.equal(inspection.selection.matchingRows,2);
+        args={...args,sourceChecksum:inspection.checksum,selectionId:inspection.selection.id,expectedRows:inspection.selection.matchingRows};
+      }
+      return {id:'call-'+(++callId),type:'function',function:{name:step.name,arguments:JSON.stringify(args)}};
     }
     if (apiMode === 'responses') {
       t.mock.method(Responses.prototype,'create',async function* (request) {
@@ -324,7 +340,10 @@ for (const apiMode of ['chat_completions','responses']) {
     } else {
       t.mock.method(Completions.prototype,'create',request => {
         const action = next(request), usage = {prompt_tokens:100,completion_tokens:20,total_tokens:120};
-        if (!request.stream) return Promise.resolve({choices:[{message:{tool_calls:[action]},finish_reason:'tool_calls'}],usage});
+        if (!request.stream) {
+          const choice=action.text ? {message:{content:action.text},finish_reason:'stop'} : {message:{tool_calls:[action]},finish_reason:'tool_calls'};
+          return Promise.resolve({choices:[choice],usage});
+        }
         return (async function* () {
           yield {choices:[{delta:{tool_calls:[{...action,index:0}]},finish_reason:'tool_calls'}],usage};
         })();
@@ -987,12 +1006,15 @@ for (const apiMode of ['chat_completions','responses']) {
     editTool='edit_xlsx';
     const formulaSheet='Копія листопада';
     const formulaChat=useAttachment ? await models.ChatConversation.create({user:user.id,modelId}) : filterChat;
-    async function editConditionalBook(source,message,filename,range,operations,files=[],chat=formulaChat) {
+    async function editConditionalBook(source,message,filename,range,operations,files=[],chat=formulaChat,testBlankSelection=false) {
       expectedSource=source.file.id;
       const inspect={fileId:expectedSource,sheet:formulaSheet,range,where:null,offset:0};
       const {selection}=engine.inspect(engine.load(source.buffer),inspect);
-      steps.push({name:'inspect_xlsx',firstInspection:true,args:inspect},
-        {name:editTool,args:{fileId:expectedSource,sourceChecksum:source.file.checksum,filename:'suggested.xlsx',
+      const requestsBefore=requests;
+      const inspectIndex=testBlankSelection && apiMode==='responses';
+      if (inspectIndex) steps.push({name:'inspect_xlsx',firstInspection:true,args:{...inspect,sheet:null,range:null}});
+      steps.push({name:'inspect_xlsx',firstInspection:!inspectIndex,onlyWhenForced:inspectIndex,args:inspect},
+        {name:editTool,onlyWhenForced:testBlankSelection,useBlankSelection:testBlankSelection,args:{fileId:expectedSource,sourceChecksum:source.file.checksum,filename:'suggested.xlsx',
           selectionId:selection.id,expectedRows:selection.matchingRows,operations}});
       const id=await send(message,undefined,files,chat);
       const turn=await models.ChatTurn.findOne({turnId:id});
@@ -1007,6 +1029,11 @@ for (const apiMode of ['chat_completions','responses']) {
       await queue.runOnce();
       await worker.recoverExpired();
       const output=await attachment(id);
+      if (testBlankSelection) {
+        const expectedRequests=inspectIndex ? 3 : 2;
+        assert.equal(requests-requestsBefore,expectedRequests);
+        assert.equal((await models.ChatTurn.findById(turn._id)).usage.totalTokens,120*expectedRequests);
+      }
       assert.equal(output.file.originalName,filename);
       assert.equal(output.file.documentEdit.sourceFileId,source.file.id);
       assert.equal(output.file.documentEdit.sourceChecksum,source.file.checksum);
@@ -1068,12 +1095,24 @@ for (const apiMode of ['chat_completions','responses']) {
       'GPTiti_sumifs_countifs_test.xlsx','B2:H3',criteriaOperations,useAttachment?conditionalFiles:[],criteriaChat);
     assert.equal(grouped.file.documentEdit.formulaTargets,4);
     assert.equal(grouped.file.documentEdit.verifiedFormulas,4);
-    const repriced=await editConditionalBook(grouped,
+    const lookupChat=useAttachment?criteriaChat:await models.ChatConversation.create({user:user.id,modelId});
+    const lookupOperations=[
+      {type:'set_formula',range:'I2:I3',formula:'=VLOOKUP(A2,$A$2:$D$3,3,0)'},
+      {type:'set_formula',range:'J2:J3',formula:'=XLOOKUP(A2,$A$2:$A$3,$D$2:$D$3,-1)'},
+      {type:'set_formula',range:'K2',formula:'=XLOOKUP("Маркер",$A$2:$A$3,$D$2:$D$3,-1)'},
+    ];
+    const lookupRequest='У попередній книзі на аркуші «Копія листопада» зміни клітинки I2:K3. В I2 запиши =VLOOKUP(A2,$A$2:$D$3,3,0), у J2 запиши =XLOOKUP(A2,$A$2:$A$3,$D$2:$D$3,-1). У I3 та J3 повтори ці формули з відносним посиланням на A3. У K2 запиши =XLOOKUP("Маркер",$A$2:$A$3,$D$2:$D$3,-1), K3 залиш порожньою. Поверни файл під назвою GPTiti_lookup_test.xlsx.';
+    const lookedUp=await editConditionalBook(grouped,lookupRequest,
+      'GPTiti_lookup_test.xlsx','I2:K3',lookupOperations,
+      useAttachment?[]:[{fileId:grouped.file.id,storage:'private'}],lookupChat,true);
+    assert.equal(lookedUp.file.documentEdit.formulaTargets,5);
+    assert.equal(lookedUp.file.documentEdit.verifiedFormulas,5);
+    const repriced=await editConditionalBook(lookedUp,
       'У попередній книзі на аркуші «Копія листопада» зміни ціну в C3 на 9. Поверни файл під назвою GPTiti_criteria_recalc.xlsx.',
-      'GPTiti_criteria_recalc.xlsx','C3',[{type:'set_value',column:'C',value:9,expected:null}],[],criteriaChat);
+      'GPTiti_criteria_recalc.xlsx','C3',[{type:'set_value',column:'C',value:9,expected:null}],[],lookupChat);
     assert.equal(repriced.file.documentEdit.changed,1);
     assert.equal(repriced.file.documentEdit.valueRecalculation.unverifiedCount,0);
-    for (const [output,price,folderSum,folderCount] of [[grouped,10.25,0,0],[repriced,9,18,1]]) {
+    for (const [output,price,folderSum,folderCount] of [[grouped,10.25,0,0],[lookedUp,10.25,0,0],[repriced,9,18,1]]) {
       const workbook=new (require('exceljs').Workbook)();
       await workbook.xlsx.load(output.buffer);
       const sheet=workbook.getWorksheet(formulaSheet);
@@ -1086,9 +1125,38 @@ for (const apiMode of ['chat_completions','responses']) {
         assert.equal(sheet.getCell('G'+row).result,sum);
         assert.equal(sheet.getCell('H'+row).result,count);
       }
+      if (output!==grouped) {
+        for (const [row,itemPrice,itemTotal] of [[2,4.5,13.5],[3,price,2*price]]) {
+          assert.equal(sheet.getCell('I'+row).formula,`VLOOKUP(A${row},$A$2:$D$3,3,0)`);
+          assert.equal(sheet.getCell('I'+row).result,itemPrice);
+          assert.equal(sheet.getCell('J'+row).formula,`_xlfn.XLOOKUP(A${row},$A$2:$A$3,$D$2:$D$3,-1)`);
+          assert.equal(sheet.getCell('J'+row).result,itemTotal);
+        }
+        assert.equal(sheet.getCell('K2').formula,'_xlfn.XLOOKUP("Маркер",$A$2:$A$3,$D$2:$D$3,-1)');
+        assert.equal(sheet.getCell('K2').result,-1);
+        assert.equal(sheet.getCell('K3').value,null);
+      }
       assert.equal(workbook.getWorksheet('Підсумок').getCell('B2').result,13.5);
       assert.equal(workbook.getWorksheet('Контроль').getCell('G4').result,820.13);
     }
+    // A provider can violate the forced tool contract. Its text must not be published as a saved copy.
+    expectedSource=grouped.file.id;
+    steps.push({name:'inspect_xlsx',firstInspection:true,args:{fileId:expectedSource,sheet:formulaSheet,range:'I2:K3',where:null,offset:0}},
+      {text:'Копію збережено.',expectedChoice:'edit_xlsx'});
+    const beforeIgnored=requests;
+    const ignored=await send(lookupRequest,undefined,[{fileId:expectedSource,storage:'private'}],lookupChat);
+    await worker.recoverExpired();
+    const incomplete=await models.ChatTurn.findOne({turnId:ignored});
+    const reply=await models.ChatMessage.findById(incomplete.assistantMessage);
+    assert.equal(incomplete.reservationState,'settled');
+    assert.equal(incomplete.usage.totalTokens,240);
+    assert.equal(requests-beforeIgnored,2);
+    assert.equal(await models.ChatBillingLedger.countDocuments({turnId:ignored}),1);
+    assert.equal(await Job.countDocuments({turn:incomplete._id}),0);
+    assert.equal(reply.computation.status,'partial');
+    assert.equal(reply.computation.reason,'XLSX_EDIT_NOT_SUBMITTED');
+    assert.equal(reply.attachments.length,0);
+    assert.doesNotMatch(reply.content,/Копію збережено\.|\(null\)/);
     assert.equal(steps.length,0);
   });
 }

@@ -35,9 +35,18 @@ function targets(operations, selection) {
   }
   return edits;
 }
+// Some Excel producers mark single-value XLOOKUP as an array formula. Its
+// original anchor and metadata stay in place; strict evaluation checks that
+// the declared lookup and return ranges both resolve to scalar results.
+function singleCellLookup(cell) {
+  const def = cell.definition;
+  return def?.type === 'array' && [cell.ref,cell.ref+':'+cell.ref].includes(def.range) &&
+    /^\s*(?:_xlfn\.)?XLOOKUP\s*\(/i.test(def.expression);
+}
+
 function effective(cell, dependenciesOnly = false, allowRefError = false) {
   const def = cell.definition;
-  if ((def.type === 'normal' || dependenciesOnly && def.type === 'array') && def.expression)
+  if ((def.type === 'normal' || singleCellLookup(cell) || dependenciesOnly && def.type === 'array') && def.expression)
     return formula.parse(def.expression,0,0,dependenciesOnly,undefined,allowRefError);
   if (def.type !== 'shared' || !def.master) throw fail('XLSX_FORMULA_UNSUPPORTED');
   const original = policy.range(def.master.cell), member = policy.range(cell.ref);
@@ -110,8 +119,11 @@ function build(book, requested, selection, {allowRefError=false}={}) {
           if (!cell.definition.master) throw fail('XLSX_FORMULA_REFERENCE ('+cell.ref+')');
           groups.add(cell.definition.master.cell);
         }
-        if (cell.formula && !['normal','shared'].includes(cell.definition.type))
-          throw fail('XLSX_FORMULA_UNSUPPORTED ('+info.name+'!'+cell.ref+')');
+        if (cell.formula && !['normal','shared'].includes(cell.definition.type)) {
+          if (!singleCellLookup(cell) || active && requested.has(cell.ref))
+            throw fail('XLSX_FORMULA_UNSUPPORTED ('+info.name+'!'+cell.ref+')');
+          item.cacheOnly = true;
+        }
       }
     }
     if (active) for (const edit of requested.values()) {
@@ -255,4 +267,4 @@ function calculateCaches(book,allowRefError) {
   return plan;
 }
 
-module.exports = {calculateCaches,isPlan,targets,indexTargets,stage,restore,build,rewrite,verify,effective,inputValue};
+module.exports = {calculateCaches,isPlan,targets,indexTargets,stage,restore,build,rewrite,verify,effective,inputValue,singleCellLookup};

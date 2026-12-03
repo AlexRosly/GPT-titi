@@ -47,7 +47,12 @@ async function run({ turn, token, model, messages, fileTools, computeFiles, exac
     for (let step = 0; step < maxCalls; step++) {
       signal.throwIfAborted();
       if (Date.now() >= deadline) throw failure('PROVIDER_RESPONSE_INCOMPLETE', 'Tool workflow deadline exceeded.');
-      const toolOptions = { ...fileTools, ...(step ? { tool_choice: 'auto' } : {}) };
+      const state = turn.computeState;
+      const limits = step && turn.xlsxEditPlan && state ? compute.limits() : null;
+      const required = limits && state.runs < limits.runs && state.executionMs < limits.totalMs
+        ? require('../xlsx/explicitFormulaEdit').nextTool(turn) : null;
+      const choice = required ? { type:'function', function:{ name:required } } : 'auto';
+      const toolOptions = { ...fileTools, ...(step ? { tool_choice: choice } : {}) };
       if (createdFile || step && selectSources) toolOptions.tools = (fileTools.tools || []).filter(t =>
         !(createdFile && t.function.name === 'create_file') && !(step && t.function.name === require('../web/sourceTool').name));
       if (turn.computeState) {
@@ -60,6 +65,7 @@ async function run({ turn, token, model, messages, fileTools, computeFiles, exac
           ...(maxOutputTokens ? { max_completion_tokens: maxOutputTokens } : {}),
           ...(turn.computeState ? { max_completion_tokens: compute.limits().outputTokens } : {}) },
         { signal, timeout: Math.max(1, Math.min(deadline - Date.now(), 300000)) }, async delta => {
+          if (required) return;
           assistantText += delta;
           if (!turn.outputFile && !exactFiles.length) await onText(delta);
         });
@@ -86,6 +92,9 @@ async function run({ turn, token, model, messages, fileTools, computeFiles, exac
       usage = addUsage(usage, mappedUsage(response.usage));
       if (turn.computeState) await accounting.received(turn, token, response.usage);
       await checkpoint(false, step + 1);
+      if (required && (response.calls.length !== 1 || response.calls[0].name !== required)) {
+        return require('../computation/agent').partial(turn, 'XLSX_EDIT_NOT_SUBMITTED');
+      }
       if (!response.calls.length) {
         if (turn.outputFile && !turn.xlsxEditPlan && !fileOutput.artifact && !fileOutput.artifactError) fileOutput = { artifactError: 'INVALID_FILE_OUTPUT' };
         return { assistantText: exactText ?? (assistantText || response.text), usage, ...fileOutput,
@@ -155,7 +164,10 @@ async function run({ turn, token, model, messages, fileTools, computeFiles, exac
           if (error.cleanupUnconfirmed) { cleanupUnconfirmed = true; throw error; }
           if (error.staleLease || signal.aborted || !error.protocolError && !error.fileError) throw error;
           const code = error.fileError || error.protocolError.code;
-          if (turn.computeState && compute.accepts(call.function.name,model)) await saveCompute({...turn.computeState,lastActionFailed:true,lastActionError:code});
+          if (turn.computeState && compute.accepts(call.function.name,model)) {
+            const lastActionError = turn.xlsxEditPlan ? require('../files/validation').safeErrorCode(code) : code;
+            await saveCompute({...turn.computeState,lastActionFailed:true,lastActionError});
+          }
           if (call.function.name === 'create_file' && !createdFile) fileOutput = { artifactError: code };
           result = { ok: false, error: code };
         }

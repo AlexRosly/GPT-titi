@@ -187,6 +187,14 @@ function inspect(book,args){
  }
  const sheet=sheetData(book,args.sheet,{readShared:true}),sel=selection(book,sheet,args),items=[],stats=new Map();let matched=0,shownBytes=0,nextOffset=null,scanned=0;
  const valueScope={explicitRange:args.range!=null,matchedFilterHeader:null};
+ // A blank cell inside a merge or a shared/array formula range cannot be
+ // confirmed from the displayed cells alone, even when no <c> is stored.
+ const requestedBlanks = new Set(args.requestedBlanks);
+ const blankScope = requestedBlanks.size ? {requestedBlanksVerified:args.requestedBlanks.every(ref=>{
+  const point=policy.range(ref);
+  return ![sheet.merges,sheet.formulaRanges].some(ranges=>ranges.some(r=>
+   r.c1<=point.c1 && point.c1<=r.c2 && r.r1<=point.r1 && point.r1<=r.r2));
+ })} : {};
  let filter;
  if(sheet.autoFilterRef) {
   try {filter=policy.range(sheet.autoFilterRef);}
@@ -197,6 +205,7 @@ function inspect(book,args){
   if(filter&&row.r===filter.r1) valueScope.matchedFilterHeader={row:row.r,c1:filter.c1,c2:filter.c2};
   const ordinal=matched++;const out=[];
   for(const [c,cell]of values){if(c<sel.range.c1||c>sel.range.c2)continue;
+   if(requestedBlanks.has(cell.ref) && (cell.formula || cell.value!==null)) blankScope.requestedBlanksVerified=false;
    if(sheet.formulaRanges.some(r=>r.r1<=row.r&&r.r2>=row.r&&r.c1<=c&&r.c2>=c))cell.formula=true;
    const stat=stats.get(c)||{column:colName(c),numericCount:0,sum:0,min:null,max:null,formulaCells:0};if(cell.formula)stat.formulaCells++;
    const missing=cell.formula&&cell.value===null;
@@ -209,7 +218,7 @@ function inspect(book,args){
  // Very wide rows cannot be paged by row offset. Require a narrower range explicitly.
  if(nextOffset!==null&&!items.length)throw fail('XLSX_PREVIEW_TOO_WIDE');
  if(stats.size>128)throw fail('XLSX_PREVIEW_TOO_WIDE');
- return {checksum:book.checksum,selection:{...sel,matchingRows:matched,valueScope},coverage:{scannedRows:scanned,matchingRows:matched,displayedRows:items.length,allMatchingRowsAggregated:true,formulaValues:'cached-not-recalculated'},items,nextOffset,
+ return {checksum:book.checksum,...blankScope,selection:{...sel,matchingRows:matched,valueScope},coverage:{scannedRows:scanned,matchingRows:matched,displayedRows:items.length,allMatchingRowsAggregated:true,formulaValues:'cached-not-recalculated'},items,nextOffset,
   statistics:[...stats.values()].map(s=>s.missingFormulaResults?{...s,sum:null,min:null,max:null}:{...s,sum:Number.isFinite(s.sum)?s.sum:null})};
 }
 const escape=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/\r/g,'&#13;');

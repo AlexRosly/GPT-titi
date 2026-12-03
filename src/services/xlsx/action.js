@@ -1,8 +1,9 @@
 const policy=require('./policy'),store=require('../files/store'),{fail}=require('../files/validation');
+const explicit=require('./explicitFormulaEdit');
 async function run({turn,token,model,call,available,signal,completionAllowed}){
  if(!policy.enabled(model))throw fail('XLSX_EDIT_DISABLED');
  const args=policy.parse(call.function.name,call.function.arguments),prior=turn.computeState.files||[];
- const structure=policy.structureFor(turn.xlsxEditPlan);
+ const structure=policy.structureFor(turn.xlsxEditPlan), formulaPlan=explicit.intent(turn);
  if(!policy.toolsForTurn(turn).some(t=>t.function.name===call.function.name))throw fail('XLSX_INVALID_ACTION');
  if(turn.xlsxEditPlan && args.fileId!==turn.xlsxEditPlan.sourceFileId)throw fail('XLSX_SOURCE_MISMATCH');
  if(!available.some(f=>f.fileId===args.fileId)&&!prior.some(f=>f.fileId===args.fileId))throw fail('COMPUTE_FILE_FORBIDDEN');
@@ -56,6 +57,7 @@ async function run({turn,token,model,call,available,signal,completionAllowed}){
    signal?.throwIfAborted();
    return require('../documentJobs/queue').enqueue({turn,token,args,selection,adapter:structure.adapter});
   }
+  explicit.bind(turn,formulaPlan,args,selection);
   if(require('./formulaEdit').isPlan(args.operations))require('./formulaEdit').targets(args.operations,selection);
   else args.operations=policy.valueOperations(args.operations,selection);
   if(selection.matchingRows!==args.expectedRows)throw fail('XLSX_SELECTION_MISMATCH');
@@ -65,6 +67,7 @@ async function run({turn,token,model,call,available,signal,completionAllowed}){
  const computeLimits=require('../computation/policy').limits();
  const remainingMs=computeLimits.totalMs-(turn.computeState.executionMs||0);
  if(remainingMs<=0)throw fail('COMPUTE_RUN_LIMIT');
+ if(formulaPlan?.blanks.length && args.sheet===formulaPlan.sheet) args.requestedBlanks=formulaPlan.blanks;
  const {inspection}=await require('./process').run(buffer,'inspect',args,{signal,timeoutMs:Math.min(60000,computeLimits.runMs,remainingMs)});
  if(structure && args.sheet===null){
   const evidence={fileId:args.fileId,sourceChecksum:inspection.checksum};
@@ -72,7 +75,7 @@ async function run({turn,token,model,call,available,signal,completionAllowed}){
  }
  const selections={...turn.computeState.xlsxSelections};
  if(inspection.selection){if(Object.keys(selections).length>=20&&!selections[inspection.selection.id])throw fail('XLSX_SELECTION_LIMIT');
-  selections[inspection.selection.id]={...inspection.selection,fileId:args.fileId,scannedRows:inspection.coverage.scannedRows};}
+  selections[inspection.selection.id]={...inspection.selection,fileId:args.fileId,scannedRows:inspection.coverage.scannedRows,...explicit.noteBlankState(formulaPlan,inspection)};}
  return {result:{ok:true,text:JSON.stringify(inspection),truncated:inspection.nextOffset!=null},prepared:[],statePatch:{xlsxSelections:selections}};
 }
 module.exports={run};

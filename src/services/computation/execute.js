@@ -5,6 +5,7 @@ const policy = require('./policy');
 const accounting = require('./accounting');
 const fileIO = require('./files');
 const store = require('../files/store');
+const {safeErrorCode} = require('../files/validation');
 
 async function run({ turn, token, model, call, available, transcript, initialUsage, save, signal, completionAllowed = false }) {
   signal?.throwIfAborted();
@@ -64,7 +65,7 @@ async function run({ turn, token, model, call, available, transcript, initialUsa
   }
   signal?.throwIfAborted();
   const next = { ...turn.computeState, ...statePatch, lastActionFailed:!result.ok,
-    lastActionError: !result.ok && /^[A-Z_]{1,64}$/.test(result.text) ? result.text : null,
+    lastActionError: result.ok ? null : safeErrorCode(result.text),
     ...(document ? {kind:'document'} : {}), executionMs: state.executionMs + Date.now() - started, stage: 'computed' };
   await store.transaction(async session => {
     signal?.throwIfAborted();

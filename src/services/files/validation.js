@@ -1,5 +1,12 @@
 const path = require('node:path');
 const fail = (code, status = 400) => Object.assign(new Error(code), { fileError: code, status });
+// XLSX validators can qualify a code with a private sheet name or cell range.
+// Store and publish only the bounded code, never the diagnostic's free text.
+function safeErrorCode(value) {
+  if (typeof value !== 'string') return null;
+  if (/^[A-Z][A-Z0-9_]{0,79}$/.test(value)) return value;
+  return /^(XLSX_[A-Z0-9_]{1,75}) \([\s\S]*\)$/.exec(value)?.[1] ?? null;
+}
 const safeName = (name) => {
   if (typeof name !== 'string' || !name || Buffer.from(name).toString('utf8') !== name || Buffer.byteLength(name) > 180 || /[\x00-\x1f\x7f/\\]/.test(name) || name.startsWith('.')) throw fail('INVALID_FILENAME');
   return name;
@@ -26,4 +33,4 @@ const validateUpload = ({ originalname, buffer }) => {
   if (!mimetype) throw fail('UNSUPPORTED_FILE_TYPE', 415);
   return { name, mimetype };
 };
-module.exports = { fail, safeName, validateUpload, textExtensions };
+module.exports = { fail, safeErrorCode, safeName, validateUpload, textExtensions };

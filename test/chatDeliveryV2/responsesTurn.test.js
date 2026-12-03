@@ -135,6 +135,41 @@ test('exact OCR output remains verbatim after provider continuation', async t =>
   assert.deepEqual(f.deltas, []);
 });
 
+test('a Responses text reply instead of the required XLSX edit settles known usage without retry or attachment', async t => {
+  const fileId = '0123456789abcdef01234567';
+  const inspect = { fileId, sheet:'Sheet1', range:'I2:K3', where:null, offset:0 };
+  const f = setup(t, [[fn('inspect', 'inspect_xlsx', inspect)], [text('Saved the workbook')] ]);
+  f.turn.xlsxEditPlan = { sourceFileId:fileId };
+  f.args.fileTools = { tools:require('../../src/services/xlsx/policy').toolsForTurn(f.turn),
+    tool_choice:{ type:'function', function:{ name:'inspect_xlsx' } } };
+  t.mock.method(require('../../src/services/xlsx/explicitFormulaEdit'), 'nextTool', () => 'edit_xlsx');
+  t.mock.method(compute, 'accepts', name => name === 'inspect_xlsx');
+  t.mock.method(leases, 'acquire', async () => async () => {});
+  t.mock.method(accounting, 'begin', async () => { f.turn.computeState.pending = true; });
+  t.mock.method(accounting, 'received', async (_, __, usage) => {
+    const state = f.turn.computeState;
+    state.pending = false;
+    state.usage = { promptTokens:state.usage.promptTokens + usage.prompt_tokens,
+      completionTokens:state.usage.completionTokens + usage.completion_tokens,
+      totalTokens:state.usage.totalTokens + usage.total_tokens };
+  });
+  const executed = t.mock.method(execute, 'run', async args => {
+    await args.save({ ...f.turn.computeState, runs:1, kind:'document' });
+    return { result:{ ok:true, text:'{"selection":{"matchingRows":2}}', truncated:false }, next:f.turn.computeState };
+  });
+  const result = await run(f.args);
+  assert.deepEqual(f.requests.map(request => request.tool_choice), [
+    { type:'function', name:'inspect_xlsx' }, { type:'function', name:'edit_xlsx' },
+  ]);
+  assert.equal(executed.mock.callCount(), 1);
+  assert.equal(result.computation.status, 'partial');
+  assert.equal(result.computation.reason, 'XLSX_EDIT_NOT_SUBMITTED');
+  assert.deepEqual(result.computation.files, []);
+  assert.deepEqual(f.deltas, []);
+  assert.equal(result.usage.totalTokens, 26);
+  assert.equal(f.turn.responseState.pending, false);
+});
+
 test('bounded tool loop never runs a seventh provider request', async t => {
   const f = setup(t, Array.from({ length: 6 }, (_, i) => [fn('call' + i, 'unknown', {})]));
   await assert.rejects(run(f.args), error => error.protocolError.code === 'PROVIDER_RESPONSE_INCOMPLETE');

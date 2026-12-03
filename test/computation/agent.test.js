@@ -29,6 +29,32 @@ test('agent checkpoints outputs and aggregates known usage before returning atta
 test('ambiguous call is not replayed, pending is preserved and capacity is released',async t=>{
  const f=fixture(t);f.client.chat.completions.create=async()=>{throw Error('disconnect');};await assert.rejects(f.run());assert.equal(f.turn.computeState.pending,true);assert.equal(f.turn.computeState.calls,1);assert.equal(f.stats().release,1);
 });
+
+test('Chat Completions rejects a different tool after an explicitly required workbook edit', async t => {
+ const f=fixture(t);
+ f.turn.xlsxEditPlan={sourceFileId:'0123456789abcdef01234567'};
+ f.call.function.name='inspect_xlsx';
+ t.mock.method(require('../../src/services/xlsx/explicitFormulaEdit'),'nextTool',()=>'edit_xlsx');
+ const executor=require('../../src/services/computation/execute');
+ const executed=t.mock.method(executor,'run',async ({save})=>{
+  await save({...f.turn.computeState,runs:1,kind:'document'});
+  return {result:{ok:true,text:'{"selection":{"matchingRows":2}}',truncated:false},next:f.turn.computeState};
+ });
+ const requests=[];
+ f.client.chat.completions.create=async request=>{
+  requests.push(request);
+  return {choices:[{message:{tool_calls:[{...f.call,id:'wrong'}]},finish_reason:'tool_calls'}],
+   usage:{prompt_tokens:10,completion_tokens:5,total_tokens:15}};
+ };
+ const result=await f.run();
+ assert.deepEqual(requests.map(request=>request.tool_choice),[{type:'function',function:{name:'edit_xlsx'}}]);
+ assert.equal(executed.mock.callCount(),1);
+ assert.equal(result.computation.status,'partial');
+ assert.equal(result.computation.reason,'XLSX_EDIT_NOT_SUBMITTED');
+ assert.deepEqual(result.computation.files,[]);
+ assert.equal(result.usage.totalTokens,45);
+ assert.equal(f.turn.computeState.pending,false);
+});
 test('execution failures can be explained without fabricated files',async t=>{
  const f=fixture(t);t.mock.method(runtime,'run',async()=>({ok:false,text:'ValueError',exports:[],truncated:false}));const r=await f.run();assert.equal(r.computation.status,'partial');assert.equal(r.computation.files.length,0);assert.equal(f.stats().creates,0);
 });

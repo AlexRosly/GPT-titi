@@ -28,7 +28,10 @@ async function run(turn,token,model,messages,firstCall,usage,available,client,pa
    transcript.push({role:'assistant',content:null,tool_calls:[call]},{role:'tool',tool_call_id:call.id,content:JSON.stringify(docxContinuation.toolResult(call,result,next))});
    if(controller.signal.aborted||Date.now()>deadline-1000)throw policy.fail('COMPUTE_TIMEOUT');
    const tools=turn.xlsxEditPlan?require('../xlsx/policy').toolsForTurn(turn):turn.docxQualityPlan?require('../docx/policy').tools:policy.toolsFor(model);
-   const options=next.runs<l.runs&&next.executionMs<l.totalMs&&next.calls<l.calls-1?{tools,tool_choice:'auto',parallel_tool_calls:false}:{};
+   const allowTools=next.runs<l.runs&&next.executionMs<l.totalMs&&next.calls<l.calls-1;
+   const required=allowTools&&turn.xlsxEditPlan?require('../xlsx/explicitFormulaEdit').nextTool(turn):null;
+   const choiceOfTool=required?{type:'function',function:{name:required}}:'auto';
+   const options=allowTools?{tools,tool_choice:choiceOfTool,parallel_tool_calls:false}:{};
    await accounting.begin(turn,token,transcript,options.tools);
    let response;
    try{response=await client.chat.completions.create({model:turn.modelId,messages:transcript,stream:false,max_completion_tokens:l.outputTokens,...options},{signal:controller.signal,timeout:Math.min(45000,deadline-Date.now())});}
@@ -36,6 +39,8 @@ async function run(turn,token,model,messages,firstCall,usage,available,client,pa
    await accounting.received(turn,token,response.usage);
    const choice=response.choices?.[0];
    if(!choice||response.choices.length!==1)throw policy.fail('COMPUTE_INVALID_ACTION');
+   if(required && (choice.message?.tool_calls?.length!==1 || choice.message.tool_calls[0].function?.name!==required))
+    return partial(turn,'XLSX_EDIT_NOT_SUBMITTED');
    if(choice.message?.tool_calls?.length){
     if(!options.tools||choice.finish_reason!=='tool_calls'||choice.message.tool_calls.length!==1||!policy.accepts(choice.message.tool_calls[0].function?.name,model))throw policy.fail('COMPUTE_INVALID_ACTION');
     call=choice.message.tool_calls[0];if(typeof call.id!=='string'||!call.id||call.id.length>200)throw policy.fail('COMPUTE_INVALID_ACTION');

@@ -1,6 +1,6 @@
 const {fail} = require('../files/validation');
 const formula = require('./formula');
-const {effective, inputValue} = require('./formulaEdit');
+const {effective, inputValue, singleCellLookup} = require('./formulaEdit');
 const policy = require('./policy');
 
 const maxFormulaCells = 400000;
@@ -121,7 +121,7 @@ function build(book, originalSheet, selection, operations, expectedChanges) {
       affected.add(item);
       continue;
     }
-    if (!item.parsed.calculable || !['normal','shared'].includes(item.cell.definition.type))
+    if (!item.parsed.calculable || !['normal','shared'].includes(item.cell.definition.type) && !singleCellLookup(item.cell))
       item.problem = 'XLSX_FORMULA_UNSUPPORTED';
     function addReference(ref) {
       if (references >= maxReferences) {

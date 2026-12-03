@@ -8,6 +8,7 @@ const numberFormats = new Set(['General', '0', '0.00', '#,##0', '#,##0.00', '0%'
 const conditionalFormulaGuidance = [
   'Use IF(test, value_if_true, value_if_false) with a numeric test or a comparison of numbers (=, <>, <, <=, >, >=) and numeric branches. Use IFERROR(expression, fallback) for a numeric fallback on calculation errors such as division by zero.',
   'For SUMIFS(sum_range, criteria_range, criterion, ...) and COUNTIFS(criteria_range, criterion, ...), use aligned A1 ranges of the same shape. All criteria must match the same position. Use numeric data with a number, a cell referencing a number, or a quoted numeric comparison such as ">=3" as the criterion.',
+  'Use VLOOKUP(key, table, column_index, 0) to return a number from the first exact match in the leftmost column. For an exact lookup along one row or column use XLOOKUP(key, keys, values, numeric_fallback). Keys can be numbers, plain text or cell references. Keep numeric-looking text codes as text. Use numeric returns, including a numeric fallback for possible missing keys (IFERROR can wrap VLOOKUP).',
 ].join(' ');
 const instructions = [
   'For PDF, DOCX and XLSX ONLY, content must be a JSON string describing the document, NOT binary, base64, Markdown or XML.',

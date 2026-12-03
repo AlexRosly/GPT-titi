@@ -15,6 +15,14 @@ function excelSummary(r) {
   return changed + skipped + verified + ` Cleared cached results for ${calculation.unverifiedCount} formulas requiring native calculation, including ${pending}. Open the copy in Excel, run a full recalculation and save it to refresh these results.`;
 }
 const sheetSummaries = new Map([
+  ['xlsx-sort-range-v1',{count:'checkedSheets',text:r=>{
+    const order=r.direction==='asc'?'за зростанням':'за спаданням';
+    const scope='На аркуші «'+r.sheetName+'» рядки '+r.sortRange;
+    const key='за стовпцем '+r.sortColumn+' '+order+'.';
+    const result=r.movedRows?scope+' відсортовано '+key:scope+' уже впорядковані '+key;
+    const counts=' Рядків у діапазоні — '+r.sortedRows+', змінили позицію — '+r.movedRows+'.';
+    return result+counts+(r.movedRows || r.verifiedFormulas?' Перевірено результатів формул у книзі — '+r.verifiedFormulas+'.':'');
+  }}],
   ['xlsx-find-replace-v1',{count:'checkedSheets',text:r=>{
     const scope='На аркуші «'+r.sheetName+'»'+(r.replaceRange?' у діапазоні '+r.replaceRange:'');
     const counts=scope+' знайдено точних збігів — '+r.matchedCells+', замінено клітинок — '+r.changedCells+'.';

@@ -1,4 +1,4 @@
-const {range}=require('./policy');
+const {range,column}=require('./policy');
 const {colName}=require('./formula');
 const {fail}=require('../files/validation');
 
@@ -38,5 +38,15 @@ function fillGeometry(value,direction) {
   if (filledCells>50000) invalid();
   return {from,to,fillRange:address(area),direction,filledCells};
 }
+function sortGeometry(value,key,direction) {
+  const invalid=()=>{throw fail('XLSX_SORT_RANGE_SCOPE');};
+  let area, keyColumn;
+  try { area=range(value.toUpperCase()); keyColumn=column(key.toUpperCase()); }
+  catch { invalid(); }
+  if (!['asc','desc'].includes(direction) || keyColumn<area.c1 || keyColumn>area.c2) invalid();
+  const sortedRows=area.r2-area.r1+1;
+  if (sortedRows*(area.c2-area.c1+1)>50000) throw fail('XLSX_SORT_RANGE_LIMIT');
+  return {area,keyColumn,sortRange:address(area),sortColumn:colName(keyColumn),direction,sortedRows};
+}
 const overlaps=(a,b)=>a.c1<=b.c2 && b.c1<=a.c2 && a.r1<=b.r2 && b.r1<=a.r2;
-module.exports={cellAt,address,geometry,fillGeometry,overlaps};
+module.exports={cellAt,address,geometry,fillGeometry,sortGeometry,overlaps};

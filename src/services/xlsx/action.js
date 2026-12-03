@@ -17,6 +17,11 @@ async function run({turn,token,model,call,available,signal,completionAllowed}){
   if(structure){
    args.sheetName=turn.xlsxEditPlan.sheetName;
    if(turn.xlsxEditPlan.fromSheet!==undefined)args.fromSheet=turn.xlsxEditPlan.fromSheet;
+   if(turn.xlsxEditPlan.operation==='sort_range'){
+    args.sortRange=turn.xlsxEditPlan.sortRange;
+    args.sortColumn=turn.xlsxEditPlan.sortColumn;
+    args.direction=turn.xlsxEditPlan.direction;
+   }
    if(turn.xlsxEditPlan.operation==='find_replace'){
     args.findText=turn.xlsxEditPlan.findText;
     args.replaceText=turn.xlsxEditPlan.replaceText;

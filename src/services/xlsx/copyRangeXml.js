@@ -119,7 +119,7 @@ function patchRow(raw,cells,from,to,xml) {
   return tag+raw.slice(end,at)+xml+raw.slice(replaced.at(-1)?.end??at);
 }
 
-function paste(book,source,target,bounds) {
+function paste(book,source,target,bounds,sourceRows) {
   const {from,to}=bounds, expected=new Map(), removedStrings=new Set(), patches=[], lastRows=[];
   const width=from.c2-from.c1+1, height=from.r2-from.r1+1;
   const repeats=((to.r2-to.r1+1)*(to.c2-to.c1+1))/(height*width);
@@ -133,7 +133,7 @@ function paste(book,source,target,bounds) {
     while (next<target.rows.length && target.rows[next].r<r) next++;
     // Equal-sized rectangles map one to one. A one-row or one-column seed tiles
     // the destination; read it from the original even when the areas touch.
-    const seedRow=from.r1+(r-to.r1)%height;
+    const seedRow=sourceRows ? sourceRows[r-to.r1] : from.r1+(r-to.r1)%height;
     if (sourceRow!==seedRow) {
       sourceRow=seedRow;
       src=rowData(book,source,seedRow);

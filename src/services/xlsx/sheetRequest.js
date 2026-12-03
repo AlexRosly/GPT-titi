@@ -384,11 +384,69 @@ function matchFindReplace(message) {
   return {action,plan,error,sourceText:prefix+' '+tail.split(returnVerb,1)[0]};
 }
 
+const sortCommand = /(?<![\p{L}\p{N}_.-])(?:відсортуй(?:те)?|сортуй(?:те)?|отсортируй(?:те)?|sort|posortuj(?:cie)?)(?=\s|$)/iu;
+const sortRangeLabel = /^(?:(?:усі|всі|все|all|the|wszystkie)\s+)?(?:(?:рядки(?:\s+даних)?|строки|(?:data\s+)?rows|wiersze)(?:\s+(?:у|в|з|із|in|of|from|w|z))?\s+)?(?:(?:the\s+)?(?:діапазон(?:у|і)?|диапазон(?:а|е)?|range|zakres(?:ie|u)?)\s+)?/iu;
+const sortKey = /^\s*,?\s*(?:за\s+(?:стовпцем|стовпчиком|колонкою|значеннями\s+(?:стовпця|колонки))|по\s+(?:стовпцю|столбцу|колонке)|by(?:\s+(?:the\s+)?column)?|według\s+kolumny)\s+\$?([A-Z]{1,3})(?![\p{L}\p{N}_$:])/iu;
+const sortOrder = /^\s*,?\s*(?:(?<ascending>за\s+зростанням|[ув]\s+порядку\s+зростання|по\s+возрастанию|(?:in\s+)?ascending(?:\s+order)?|asc|від\s+меншого\s+до\s+більшого|(?:from\s+)?smallest\s+to\s+largest|rosnąco)|за\s+спаданням|[ув]\s+порядку\s+спадання|по\s+убыванию|(?:in\s+)?descending(?:\s+order)?|desc|від\s+більшого\s+до\s+меншого|(?:from\s+)?largest\s+to\s+smallest|malejąco)(?=$|[\s,.!?])/iu;
+
+function matchSort(message) {
+  if (!sortCommand.test(message)) return;
+  const unquoted = outsideQuotes(message);
+  const returning = returnVerb.exec(unquoted);
+  const location = sheetLocation.exec(returning ? unquoted.slice(0,returning.index) : unquoted);
+  let body = message, scan = unquoted, sheetName;
+  // Keep offsets while removing the sheet title, which can itself be "Sort" or a filename.
+  if (location) {
+    const sheet = readTitle(message.slice(location.index + location[0].length));
+    sheetName = sheet.value;
+    const end = message.length - sheet.rest.length;
+    const space = ' '.repeat(end-location.index);
+    body = message.slice(0,location.index) + space + sheet.rest;
+    scan = unquoted.slice(0,location.index) + space + unquoted.slice(end);
+  }
+  const action = sortCommand.exec(scan);
+  if (!action) return;
+  const prefix = body.slice(0,action.index).trim();
+  const tail = body.slice(action.index + action[0].length).trimStart();
+  const rangeLabel = sortRangeLabel.exec(tail)[0];
+  const ref = rangeAddress.exec(tail.slice(rangeLabel.length));
+  if (!location && !ref && !/(?:рядк|стовп|діапазон|строк|столб|диапазон|rows?|column|range|wiersz|zakres)/iu.test(tail)) return;
+  if (!isInstruction(prefix) || hypothetical.test(prefix) ||
+      /(?<![\p{L}\p{N}_])(?:як|как|how|why|what|whether|jak|не|ні|nie|not|never|don't|don’t|should|would|покажи|покажіть|покажите|show|describe|demonstrate|pokaż)(?![\p{L}\p{N}_])/iu.test(outsideQuotes(prefix)))
+    return {action,ignored:true};
+  if (!returning && /(?:\b(?:show|list|display)\b.*\bin (?:the )?chat\b|(?:покажи|виведи)\s+.*?[ув]\s+чаті|без\s+зміни\s+(?:файлу|книги)|without\s+(?:editing|modifying)\s+(?:the\s+)?(?:file|workbook))/iu.test(outsideQuotes(tail)))
+    return {action,ignored:true};
+  const plan = {operation:'sort_range',sheetName};
+  const afterRange = tail.slice(rangeLabel.length + (ref?.[0].length || 0));
+  const firstOrder = sortOrder.exec(afterRange);
+  const beforeKey = afterRange.slice(firstOrder?.[0].length || 0);
+  const key = sortKey.exec(beforeKey);
+  const afterKey = beforeKey.slice(key?.[0].length || 0);
+  const order = firstOrder || sortOrder.exec(afterKey);
+  const rest = firstOrder ? afterKey : afterKey.slice(order?.[0].length || 0);
+  const suffix = rest.replace(inWorkbook,'').trim();
+  const output = copyRequest.exec(/^[.!?]*$/u.test(suffix) ? '' : suffix);
+  let error;
+  if (!validWorkbookLead(prefix) || !validSheetName(sheetName) || !ref || !key || !order || !output) {
+    error='XLSX_SORT_RANGE_SCOPE';
+  } else {
+    try {
+      const shape=require('./rangeGeometry').sortGeometry(ref[0].replace(/\s/gu,'').toUpperCase(),key[1].toUpperCase(),order.groups.ascending?'asc':'desc');
+      Object.assign(plan,{sortRange:shape.sortRange,sortColumn:shape.sortColumn,direction:shape.direction});
+      if (output.groups?.filename)
+        plan.requestedFilename=require('../files/validation').safeName(output.groups.filename.replace(/^[«"]|[»"]$/gu,''));
+    } catch (cause) { error=cause.fileError==='XLSX_SORT_RANGE_LIMIT'?cause.fileError:'XLSX_SORT_RANGE_SCOPE'; }
+  }
+  return {action,plan,error,sourceText:prefix+' '+rest.split(returnVerb,1)[0]};
+}
+
 function match(message) {
   // The two cell literals are case sensitive and must retain their original Unicode representation.
   const replace = matchFindReplace(message);
   if (replace) return replace;
   message = message.normalize('NFC');
+  const sort = matchSort(message);
+  if (sort) return sort;
   const action = appendCommand.exec(message);
   const rename = renameCommand.exec(message);
   const duplicate = duplicateCommand.exec(message);

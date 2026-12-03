@@ -22,8 +22,8 @@ function chooseSource(message, attached, prior) {
   const action = structure?.action || text.match(edit);
   if (!action) return null;
   const creating = text.match(create);
-  const boundReplacement = structure?.plan.operation === 'find_replace' && !structure.error;
-  if (!boundReplacement && creating && creating.index < action.index) {
+  const boundSheetCommand = ['find_replace','sort_range'].includes(structure?.plan.operation) && !structure.error;
+  if (!boundSheetCommand && creating && creating.index < action.index) {
     const initial = text.slice(creating.index, action.index);
     if (workbook.test(initial) && !copy.test(initial)) return null;
   }
@@ -35,7 +35,7 @@ function chooseSource(message, attached, prior) {
   const mentionsFilename = /\.xlsx(?![\p{L}\p{N}_])/u.test(sourceText);
   const attachmentContext = latestAttachments.length && latestAttachments.every(isWorkbook) && (attached.length || copy.test(text) || structure);
   const sheetInstruction=['rename_sheet','copy_sheet','move_sheet','copy_range','fill_range'].includes(structure?.plan.operation) ||
-    (structure?.plan.operation === 'find_replace' || require('./policy').structureFor(structure?.plan)?.field) && Boolean(structure.plan.sheetName);
+    (['find_replace','sort_range'].includes(structure?.plan.operation) || require('./policy').structureFor(structure?.plan)?.field) && Boolean(structure.plan.sheetName);
   if (!sheetInstruction && !mentionsFilename && !workbook.test(text) && !attachmentContext) return null;
   // A new attachment takes precedence. An explicit older basename can select an earlier turn.
   const named = group => group.filter(f => {
@@ -157,7 +157,17 @@ function unverified(turn, reason = 'XLSX_COPY_UNVERIFIED') {
     XLSX_FIND_REPLACE_LIMIT:'Знайдено понад 50 000 клітинок. Уточніть діапазон пошуку.',
     XLSX_FIND_REPLACE_FEATURE:'Заміна торкається вмісту або об’єкта, оформлення якого редактор не зміг зберегти.',
   };
-  const text = reason === 'USER_CANCELLED' ? 'Редагування книги зупинено.' : turn.xlsxEditPlan?.operation==='find_replace'
+  const sortMessages = {
+    XLSX_SHEET_NOT_FOUND:'У книзі немає вказаного аркуша.',
+    XLSX_WORKBOOK_PROTECTED:'Книгу або вибраний аркуш захищено від редагування.',
+    XLSX_SORT_RANGE_SCOPE:'Вкажіть аркуш, діапазон даних без заголовка, стовпець у цьому діапазоні та напрямок сортування.',
+    XLSX_SORT_RANGE_LIMIT:'Виберіть діапазон розміром до 50 000 клітинок.',
+    XLSX_SORT_RANGE_FEATURE:'У вибраному діапазоні є об’єкт або оформлення, яке редактор не зміг зберегти під час сортування.',
+    XLSX_SORT_RANGE_KEY:'Редактор не зміг порівняти значення у вказаному стовпці сортування.',
+  };
+  const text = reason === 'USER_CANCELLED' ? 'Редагування книги зупинено.' : turn.xlsxEditPlan?.operation==='sort_range'
+    ? sortMessages[reason] || 'Редактор не зміг перевірити порядок рядків або результати формул після сортування.'
+    : turn.xlsxEditPlan?.operation==='find_replace'
     ? replaceMessages[reason] || 'Редактор не зміг перевірити результати заміни тексту та формули у книзі.'
     : turn.xlsxEditPlan?.operation==='fill_range'
     ? fillRangeMessages[reason] || 'Редактор не зміг перевірити протягування діапазону та залежні формули.'
@@ -184,6 +194,16 @@ function unverified(turn, reason = 'XLSX_COPY_UNVERIFIED') {
 }
 
 function matchesStructure(plan, report) {
+  if (plan?.operation==='sort_range') {
+    let bounds;
+    try { bounds=require('./rangeGeometry').sortGeometry(plan.sortRange,plan.sortColumn,plan.direction); } catch { return false; }
+    return report?.operation===plan.operation && report.sheetName===plan.sheetName &&
+      report.sortRange===bounds.sortRange && report.sortColumn===bounds.sortColumn && report.direction===bounds.direction &&
+      report.sortedRows===bounds.sortedRows && Number.isSafeInteger(report.movedRows) && report.movedRows>=0 &&
+      report.movedRows!==1 && report.movedRows<=report.sortedRows && report.changed===Number(report.movedRows>0) &&
+      report.checkedSheets===1 && report.matched===1 && report.rangeVerified===true &&
+      Number.isSafeInteger(report.verifiedFormulas) && report.verifiedFormulas>=0;
+  }
   if (plan?.operation==='find_replace') {
     if (report?.operation!==plan.operation || report.sheetName!==plan.sheetName || report.replaceRange!==plan.replaceRange ||
         typeof plan.findText!=='string' || !plan.findText.length || typeof plan.replaceText!=='string' ||
@@ -278,6 +298,7 @@ function matchesFile(turn, file) {
     edit?.sourceFileId === turn.xlsxEditPlan.sourceFileId && edit.sourceChecksum === turn.xlsxEditPlan.sourceChecksum &&
     edit.structuralChecksPassed === true && edit.otherPartsByteIdentical === true &&
     matchesStructure(turn.xlsxEditPlan,edit) &&
+    (turn.xlsxEditPlan.operation!=='sort_range' || edit.movedRows===report.movedRows && edit.verifiedFormulas===report.verifiedFormulas) &&
     (turn.xlsxEditPlan.operation!=='find_replace' || edit.matchedCells===report.matchedCells &&
       edit.changedCells===report.changedCells && edit.verifiedFormulas===report.verifiedFormulas) &&
     edit.resultChecksum === report.resultChecksum && file.checksum === report.resultChecksum);

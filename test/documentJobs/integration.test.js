@@ -867,6 +867,54 @@ for (const apiMode of ['chat_completions','responses']) {
       assert.equal(resultBook.getWorksheet('Копія листопада').getCell('A3').value,'Зошит');
       assert.deepEqual(resultBook.getWorksheet('Підсумок').getCell('B2').value,rightBook.getWorksheet('Підсумок').getCell('B2').value);
     }
+    editTool='sort_xlsx_range';
+    const sortChat=useAttachment ? secondChat : await models.ChatConversation.create({user:user.id,modelId});
+    const sortFiles=useAttachment ? [] : [{fileId:unmatched.file.id,storage:'private'}];
+    const sortPlan={operation:'sort_range',sheetName:'Копія листопада',sortRange:'A2:D3',sortColumn:'B',direction:'desc'};
+    async function sortRows(source,files,filename,movedRows) {
+      structuralSteps(source,'model-suggested.xlsx');
+      const prompt='На аркуші «Копія листопада» відсортуй рядки діапазону A2:D3 за стовпцем B за спаданням і поверни файл під назвою '+filename+'.';
+      const id=await send(prompt,undefined,files,sortChat);
+      const turn=await models.ChatTurn.findOne({turnId:id});
+      assert.deepEqual(turn.xlsxEditPlan,{...sortPlan,requestedFilename:filename,sourceFileId:source.file.id,sourceChecksum:source.file.checksum});
+      const jobs=await Job.find({turn:turn._id});
+      assert.equal(jobs.length,1);
+      const [job]=jobs;
+      assert.equal(job.adapter,'xlsx-sort-range-v1');
+      assert.equal(String(job.sourceFile),source.file.id);
+      assert.equal(job.sourceChecksum,source.file.checksum);
+      assert.equal(job.plan.filename,filename);
+      await queue.runOnce();
+      await worker.recoverExpired();
+      await worker.recoverExpired();
+      const result=await attachment(id);
+      assert.equal(result.file.originalName,filename);
+      assert.equal(await File.countDocuments({user:user.id,originalName:filename}),1);
+      const report=result.file.documentEdit;
+      assert.equal(report.sourceFileId,source.file.id);
+      assert.equal(report.sourceChecksum,source.file.checksum);
+      assert.equal(report.resultChecksum,result.file.checksum);
+      for (const [key,value] of Object.entries(sortPlan)) assert.equal(report[key],value,key);
+      assert.equal(report.sortedRows,2);
+      assert.equal(report.movedRows,movedRows);
+      assert.equal(report.rangeVerified,true);
+      assert.deepEqual((await store.read(user.id,source.file.id)).buffer,source.buffer);
+      return result;
+    }
+    const sortedItems=await sortRows(unmatched,sortFiles,'GPTiti_sort_range_test.xlsx',2);
+    assert.equal(sortedItems.file.documentEdit.verifiedFormulas,9);
+    const sortedBook=new (require('exceljs').Workbook)();
+    await sortedBook.xlsx.load(sortedItems.buffer);
+    const expenses=sortedBook.getWorksheet('Копія листопада');
+    assert.deepEqual(expenses.getRow(1).values.slice(1),['Позиція','Кількість','Ціна','Сума']);
+    assert.deepEqual(expenses.getRow(2).values.slice(1),['Зошит',3,4.5,{formula:'ROUND(B2*C2,2)',result:13.5}]);
+    assert.deepEqual(expenses.getRow(3).values.slice(1),['Папка',2,10.25,{formula:'ROUND(B3*C3,2)',result:20.5}]);
+    for (const address of ['C2','C3','D2','D3']) assert.equal(expenses.getCell(address).numFmt,'0.00');
+    assert.deepEqual(sortedBook.getWorksheet('Підсумок').getCell('B2').value,rightBook.getWorksheet('Підсумок').getCell('B2').value);
+    assert.equal(sortedBook.getWorksheet('Контроль').getCell('B6').value,'Блокнот');
+    assert.equal(sortedBook.getWorksheet('Контроль').getCell('G4').result,820.13);
+    const alreadySorted=await sortRows(sortedItems,[],'already-sorted.xlsx',0);
+    assert.deepEqual(alreadySorted.buffer,sortedItems.buffer);
     assert.equal(steps.length,0);
   });
 }

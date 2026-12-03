@@ -3,6 +3,19 @@ const {fail} = require('../files/validation');
 const policy = require('./policy');
 const formula = require('./formula');
 
+const excelInputErrors = new Set(['#NULL!', '#DIV/0!', '#VALUE!', '#REF!', '#NAME?', '#NUM!', '#N/A']);
+
+function inputValue(cell, allowRefError = false) {
+  if (cell?.type === 'd') throw fail('XLSX_FORMULA_NON_NUMERIC');
+  if (cell?.type === 'e') {
+    if (allowRefError && cell.value === '#REF!') throw fail('XLSX_FORMULA_REF_ERROR');
+    // A producer-specific error code cannot supply a verified numeric result.
+    if (!excelInputErrors.has(cell.value)) throw fail('XLSX_FORMULA_UNSUPPORTED');
+    throw fail('XLSX_FORMULA_INPUT_ERROR');
+  }
+  return cell?.value ?? null;
+}
+
 const isPlan = ops => ops.some(op => op.type === 'set_formula');
 const contains = (b, c, r) => c >= b.c1 && c <= b.c2 && r >= b.r1 && r <= b.r2;
 function targets(operations, selection) {
@@ -29,7 +42,7 @@ function effective(cell, dependenciesOnly = false, allowRefError = false) {
   if (def.type !== 'shared' || !def.master) throw fail('XLSX_FORMULA_UNSUPPORTED');
   const original = policy.range(def.master.cell), member = policy.range(cell.ref);
   if (!contains(policy.range(def.master.range),member.c1,member.r1)) throw fail('XLSX_FORMULA_REFERENCE');
-  return formula.parse(def.master.expression,member.c1-original.c1,member.r1-original.r1,dependenciesOnly);
+  return formula.parse(def.master.expression,member.c1-original.c1,member.r1-original.r1,dependenciesOnly,undefined,allowRefError);
 }
 
 // Each durable checkpoint carries one line per inspected row. Resuming translates
@@ -128,17 +141,10 @@ function build(book, requested, selection, {allowRefError=false}={}) {
     if (!source) throw fail('XLSX_FORMULA_SHEET_NOT_FOUND');
     const dep = source.cells.get(formula.colName(ref.c)+ref.r);
     if (!dep) return null;
-    if (!dep.formula) {
-      if (dep.cell.type === 'd') throw fail('XLSX_FORMULA_NON_NUMERIC');
-      if (dep.cell.type === 'e') {
-        if (allowRefError && dep.cell.value==='#REF!') throw fail('XLSX_FORMULA_REF_ERROR');
-        throw fail('XLSX_FORMULA_INPUT_ERROR');
-      }
-      return dep.cell.value;
-    }
+    if (!dep.formula) return inputValue(dep.cell,allowRefError);
     const result = calculateDependency(dep);
-    if (allowRefError && result==='#REF!') throw fail('XLSX_FORMULA_REF_ERROR');
     if (dep.affected) item.affected = true;
+    if (allowRefError && result==='#REF!') throw fail('XLSX_FORMULA_REF_ERROR');
     return result;
   },allowRefError);
   let verifiedCount = 0;
@@ -247,4 +253,4 @@ function calculateCaches(book,allowRefError) {
   return plan;
 }
 
-module.exports = {calculateCaches,isPlan,targets,indexTargets,stage,restore,build,rewrite,verify,effective};
+module.exports = {calculateCaches,isPlan,targets,indexTargets,stage,restore,build,rewrite,verify,effective,inputValue};

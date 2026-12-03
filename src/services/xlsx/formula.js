@@ -16,12 +16,28 @@ const reference = /^(?:(('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!))?(\$?)([A-Z]{
 const referenceError = /^(?:(?:'(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?#REF!/iu;
 // These functions have explicit inputs. Their references can be indexed even
 // though this numeric evaluator cannot produce their results.
-const staticFunctions = new Set(['ABS','AVERAGE','MIN','MAX','COUNT','COUNTA','PRODUCT','IF','IFERROR','COUNTIF','COUNTIFS','MATCH']);
+const staticFunctions = new Set(['ABS','AVERAGE','MIN','MAX','COUNT','COUNTA','PRODUCT','COUNTIF','COUNTIFS','MATCH']);
+const computedFunctions = new Set(['SUM','ROUND','SUMPRODUCT','IF','IFERROR']);
+const comparisons = ['<>','<=','>=','=','<','>'];
+const maxReferences = 1000000;
+// A calculation error may include the address of the referenced formula that raised it.
+const excelError = /^XLSX_FORMULA_(?:DIV_ZERO|NUMERIC_ERROR|REF_ERROR|INPUT_ERROR)(?: \([\s\S]*\))?$/u;
+
+// Scalar conditionals cannot represent a spill. Ranges inside SUM and SUMPRODUCT
+// are aggregated, including SUMPRODUCT's supported vectorized ROUND argument.
+function scalarShape(node) {
+  if (node.kind === 'range') return false;
+  if (node.kind === 'unary') return scalarShape(node.child);
+  if (node.kind === 'binary' || node.kind === 'comparison') return scalarShape(node.left) && scalarShape(node.right);
+  if (node.kind === 'call' && node.name === 'ROUND') return node.args.every(scalarShape);
+  return true;
+}
 function parse(input, dc = 0, dr = 0, dependenciesOnly = false, visitReference, allowRefError = false) {
   if (typeof input !== 'string' || input.length > 1024) invalid();
   const source = input.trim().replace(/^=/, '');
   const offset = visitReference ? input.indexOf(source) : 0;
   let pos = 0, count = 0, depth = 0, expression = '', calculable = true;
+  let guardedRefError = allowRefError;
   function skip() { while (source[pos] === ' ') pos++; }
   function take(s) {
     skip();
@@ -44,30 +60,40 @@ function parse(input, dc = 0, dr = 0, dependenciesOnly = false, visitReference, 
     pos += match[0].length;
     return {kind:'ref', sheet, c, r};
   }
-  function atom() {
+  function atom(condition) {
     if (++count > 256 || ++depth > 40) throw fail('XLSX_FORMULA_LIMIT');
     let node;
     skip();
     if (take('+') || take('-')) {
       const op = expression.at(-1);
-      node = {kind:'unary', op, child:atom()};
+      node = {kind:'unary', op, child:atom(condition)};
     } else if (take('(')) {
-      node = binary(0); if (!take(')')) invalid();
+      node = argument(condition); if (!take(')')) invalid();
     } else {
       const rest = source.slice(pos);
       const fn = /^([A-Z][A-Z0-9_.]*)\s*\(/i.exec(rest);
       const num = /^(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?/i.exec(rest);
-      const lost = allowRefError && referenceError.exec(rest);
+      const lost = guardedRefError && referenceError.exec(rest);
       if (fn) {
         const name = fn[1].toUpperCase();
-        if (!['SUM','ROUND','SUMPRODUCT'].includes(name)) {
+        if (!computedFunctions.has(name)) {
           if (!dependenciesOnly || !staticFunctions.has(name)) invalid();
           calculable = false;
         }
         pos += fn[0].length; expression += name + '(';
-        const args = [binary(0)];
-        while (take(',')) args.push(binary(0));
+        const outerRefError = guardedRefError;
+        if (name === 'IFERROR') guardedRefError = true;
+        const args = [argument(name === 'IF')];
+        guardedRefError = outerRefError;
+        while (take(',')) args.push(argument(false));
         if (!take(')') || (name === 'ROUND' && args.length !== 2) || (name === 'SUMPRODUCT' && args.length !== 1)) invalid();
+        if (name === 'IF' || name === 'IFERROR') {
+          const arity = name === 'IF' ? 3 : 2;
+          if (args.length !== arity || !args.every(scalarShape)) {
+            if (!dependenciesOnly) invalid();
+            calculable = false;
+          }
+        }
         node = {kind:'call', name, args};
       } else if (lost) {
         pos+=lost[0].length; expression+=lost[0];
@@ -87,17 +113,22 @@ function parse(input, dc = 0, dr = 0, dependenciesOnly = false, visitReference, 
     depth--;
     return node;
   }
-  function binary(level) {
-    if (level === 2) return atom();
-    let left = binary(level + 1);
+  function binary(level, condition) {
+    if (level === 2) return atom(condition);
+    let left = binary(level + 1, condition);
     const ops = level === 0 ? ['+','-'] : ['*','/'];
     while (true) {
       const op = ops.find(take);
       if (!op) return left;
-      left = {kind:'binary', op, left, right:binary(level + 1)};
+      left = {kind:'binary', op, left, right:binary(level + 1, condition)};
     }
   }
-  const tree = binary(0); skip();
+  function argument(condition) {
+    const left = binary(0,condition);
+    const op = condition && comparisons.find(take);
+    return op ? {kind:'comparison',op,left,right:binary(0,condition)} : left;
+  }
+  const tree = argument(false); skip();
   if (pos !== source.length) invalid();
   return {expression, tree, calculable};
 }
@@ -107,6 +138,7 @@ function eachReference(tree, visit, range) {
     case 'ref': return visit(tree);
     case 'range': return range(tree);
     case 'unary': return eachReference(tree.child,visit,range);
+    case 'comparison':
     case 'binary': eachReference(tree.left,visit,range); return eachReference(tree.right,visit,range);
     case 'call': for (const arg of tree.args) eachReference(arg,visit,range);
   }
@@ -122,6 +154,11 @@ function scalar(value) {
   if (value === null) return 0;
   if (typeof value !== 'number') throw fail('XLSX_FORMULA_NON_NUMERIC');
   return value;
+}
+function equalNumbers(a,b) {
+  if (a === b) return true;
+  if (Math.abs(a-b) > Math.max(Math.abs(a),Math.abs(b))*1e-14) return false;
+  return a.toExponential(14) === b.toExponential(14);
 }
 function rounded(value, places) {
   if (!Number.isInteger(places) || Math.abs(places) > 15) invalid();
@@ -140,6 +177,8 @@ function evaluate(tree, read, vectorRound = false) {
     case 'number': return tree.value;
     case 'ref': return read(tree);
     case 'range': {
+      const rows = Math.abs(tree.from.r-tree.to.r)+1, cols = Math.abs(tree.from.c-tree.to.c)+1;
+      if (rows*cols > maxReferences) throw fail('XLSX_FORMULA_LIMIT');
       const values = [];
       eachRangeCell(tree,ref=>values.push(read(ref)));
       return values;
@@ -148,13 +187,42 @@ function evaluate(tree, read, vectorRound = false) {
       const value = scalar(evaluate(tree.child,read));
       return tree.op === '-' ? -value : value;
     }
+    case 'comparison': {
+      const a = scalar(evaluate(tree.left,read)), b = scalar(evaluate(tree.right,read));
+      // Excel compares decimal values at 15 significant digits, including computed inputs.
+      const order = equalNumbers(a,b) ? 0 : Math.sign(a-b);
+      switch (tree.op) {
+        case '=': return order === 0;
+        case '<>': return order !== 0;
+        case '<': return order < 0;
+        case '<=': return order <= 0;
+        case '>': return order > 0;
+        case '>=': return order >= 0;
+        default: return invalid();
+      }
+    }
     case 'binary': {
       const a = scalar(evaluate(tree.left,read)), b = scalar(evaluate(tree.right,read));
       if (tree.op === '/') { if (b === 0) throw fail('XLSX_FORMULA_DIV_ZERO'); return numeric(a/b); }
       if (tree.op === '*') return numeric(a*b);
-      return numeric(tree.op === '+' ? a+b : a-b);
+      const term = tree.op === '+' ? b : -b;
+      // Cancelling equal Excel values produces an exact zero for IF tests and divisors.
+      return equalNumbers(a,-term) ? 0 : numeric(a+term);
     }
     case 'call': {
+      if (tree.name === 'IF') {
+        const test = evaluate(tree.args[0],read);
+        const truth = typeof test === 'boolean' ? test : scalar(test) !== 0;
+        return scalar(evaluate(tree.args[truth ? 1 : 2],read));
+      }
+      if (tree.name === 'IFERROR') {
+        try {
+          return scalar(evaluate(tree.args[0],read));
+        } catch (error) {
+          if (!excelError.test(error.fileError)) throw error;
+          return scalar(evaluate(tree.args[1],read));
+        }
+      }
       const values = tree.args.map(arg => evaluate(arg,read,tree.name === 'SUMPRODUCT'));
       if (tree.name === 'ROUND') {
         const [value, places] = values;
@@ -198,7 +266,7 @@ function workbookCalculator(readReference, allowRefError = false) {
       active.add(item);
       try {
         item.result = scalar(evaluate(item.formula.tree, ref => {
-          if (++visits > 1000000) throw fail('XLSX_FORMULA_LIMIT');
+          if (++visits > maxReferences) throw fail('XLSX_FORMULA_LIMIT');
           return readReference(item, ref, calculate);
         }));
         return item.result;

@@ -5,13 +5,15 @@ const config = require('./config');
 const extensions = new Set(['pdf', 'docx', 'xlsx']);
 const mimes = { pdf: 'application/pdf', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' };
 const numberFormats = new Set(['General', '0', '0.00', '#,##0', '#,##0.00', '0%', '0.00%']);
+const conditionalFormulaGuidance = 'Use IF(test, value_if_true, value_if_false) with a numeric test or a comparison of numbers (=, <>, <, <=, >, >=) and numeric branches. Use IFERROR(expression, fallback) for a numeric fallback on calculation errors such as division by zero.';
 const instructions = [
   'For PDF, DOCX and XLSX ONLY, content must be a JSON string describing the document, NOT binary, base64, Markdown or XML.',
   'For PDF/DOCX use {"title":"Title","blocks":[{"type":"heading","text":"Heading"},{"type":"paragraph","text":"Paragraph"},{"type":"bullet","text":"List item"},{"type":"table","rows":[["Column 1","Column 2"],["Value","Value"]]}]}.',
   'Use only these keys and block types. title may be empty. Maximum 300 blocks, 8000 characters per text block, 120000 characters overall; tables must be rectangular, at most 8 columns, 300 rows, 2000 characters per cell. Table cells are strings. Use short table cells so each PDF row fits on one page.',
   'For XLSX use {"sheets":[{"name":"Sheet1","rows":[["Product","Quantity"],["Apples",3]]}]}. Maximum 10 sheets, 2000 rows per sheet, 50 columns, 20000 cells total, 4000 characters per cell.',
   'XLSX cells may be strings, finite numbers, booleans or null. Strings starting with = stay literal. The first row is a header. Sheet names must be unique, 1–31 characters, with no [ ] : * ? / or backslash, no leading/trailing apostrophe, and not History.',
-  'For a working XLSX formula use {"type":"formula","formula":"=ROUND(B2*C2,2)","numberFormat":"0.00"}. For a formatted number use {"type":"number","value":10.25,"numberFormat":"0.00"}. For totals use real references, for example =SUM(\'Input Data\'!D2:D3). Use A1 references to this workbook, + - * /, parentheses, SUM or ROUND, English function names and commas between arguments. Quote sheet names containing spaces or punctuation and double an apostrophe inside a quoted name. The server calculates the numeric result. Never supply a cached result.',
+  'For a working XLSX formula use {"type":"formula","formula":"=ROUND(B2*C2,2)","numberFormat":"0.00"}. For a formatted number use {"type":"number","value":10.25,"numberFormat":"0.00"}. For totals use real references, for example =SUM(\'Input Data\'!D2:D3). Use A1 references to this workbook, + - * /, parentheses, SUM and ROUND. Use English function names and commas between arguments. Quote sheet names containing spaces or punctuation and double an apostrophe inside a quoted name. The server calculates the numeric result. Never supply a cached result.',
+  conditionalFormulaGuidance,
   `numberFormat is optional and accepts ${[...numberFormats].join(', ')}. Use 0.00 or #,##0.00 for amounts with two decimal places. Embedded images, charts, macros, external links, custom fonts, pixel-exact templates and digital signatures are unsupported by this Office generator.`,
   'Write all actual content in the language requested by the user. The server supplies safe formatting and creates the real binary file.',
 ].join(' ');
@@ -116,4 +118,4 @@ async function render(spec, content) {
   });
   return { name: spec.filename, mimetype: mimes[ext], buffer: Buffer.from(rendered.buffer), generatedPreview: rendered.generatedPreview };
 }
-module.exports = { extensions, instructions, validate, validSheetName, preview, render, mimes };
+module.exports = { extensions, instructions, conditionalFormulaGuidance, validate, validSheetName, preview, render, mimes };

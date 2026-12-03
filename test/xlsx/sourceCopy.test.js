@@ -25,6 +25,32 @@ test('missing and ambiguous source requests do not select a workbook by guesswor
   assert.equal(chooseSource('Edit my-budget.xlsx', [], history).error, 'XLSX_SOURCE_REQUIRED');
   assert.equal(chooseSource('Edit budget.xlsx', [], [...history,{attachments:[workbook('c','budget.xlsx')]}]).error, 'XLSX_SOURCE_AMBIGUOUS');
 });
+test('conditional formula edits bind the original workbook and the explicitly named output copy', () => {
+  const policy = require('../../src/services/xlsx/policy');
+  const artifacts = require('../../src/services/files/artifacts');
+  const edit = 'У попередній книзі на аркуші «Копія листопада» зміни клітинки E2:F3. Для E2:E3 запиши формулу =IF(B2>=3,D2,0), для F2:F3 запиши формулу =IFERROR(D2/(B2-2),-1). Формули наведено для рядка 2. У рядку 3 змісти відносні посилання на один рядок вниз.';
+  const filename = 'GPTiti_if_iferror_test.xlsx';
+  const message = edit + ' Поверни файл під назвою ' + filename + '.';
+  for (const [attached, source] of [[[],latest], [[earlier],earlier]]) {
+    const plan = chooseSource(message, attached, history);
+    assert.deepEqual(plan, {sourceFileId:source.fileId, requestedFilename:filename});
+  }
+  const tools = policy.toolsForTurn({xlsxEditPlan:chooseSource(message, [], history)});
+  assert.deepEqual(tools.map(t => t.function.name), ['inspect_xlsx','edit_xlsx']);
+  for (const tool of [tools[1], artifacts.toolOptions({filename}).tools[0], artifacts.autoToolOptions().tools[0]]) {
+    assert.match(tool.function.description, /IF\(test,/);
+    assert.match(tool.function.description, /IFERROR\(expression,/);
+  }
+  const operations = [
+    {type:'set_formula',range:'E2:E3',formula:'=IF(B2>=3,D2,0)'},
+    {type:'set_formula',range:'F2:F3',formula:'=IFERROR(D2/(B2-2),-1)'},
+  ];
+  const action = {fileId:'a'.repeat(24),sourceChecksum:'b'.repeat(64),selectionId:'c'.repeat(64),filename,expectedRows:2,operations};
+  assert.deepEqual(policy.parse('edit_xlsx', JSON.stringify(action)), action);
+  for (const suffix of [' Не поверни файл під назвою old.xlsx.', ' «Поверни файл під назвою old.xlsx».', ' Якщо можеш, поверни файл під назвою old.xlsx.']) {
+    assert.deepEqual(chooseSource(edit + suffix, [], history), {sourceFileId:latest.fileId});
+  }
+});
 test('new workbooks, analysis questions and requests for other output formats keep their existing routes', () => {
   for (const message of ['Створи Excel з формулами', 'У попередній книзі поясни формулу в B2.',
     'Як мені змінити кількість у попередній книзі?', 'How can I change this workbook?', 'Explain the change in the spreadsheet.',

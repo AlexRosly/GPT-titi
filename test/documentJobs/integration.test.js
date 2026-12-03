@@ -980,9 +980,80 @@ for (const apiMode of ['chat_completions','responses']) {
     const filtered=await filterRows(alreadySorted,filterFiles,
       'На аркуші «Копія листопада» застосуй автофільтр до діапазону A1:D3 і покажи лише рядки, де значення у стовпці B більше або дорівнює 3. Поверни файл під назвою GPTiti_filter_range_test.xlsx.',
       'GPTiti_filter_range_test.xlsx',{filterMode:'apply',filterColumn:'B',filterOperator:'gte',filterValue:3},1);
-    await filterRows(filtered,[],
+    const cleared=await filterRows(filtered,[],
       'На аркуші «Копія листопада» очисти фільтр у діапазоні A1:D3 і поверни файл під назвою GPTiti_clear_filter_test.xlsx.',
       'GPTiti_clear_filter_test.xlsx',{filterMode:'clear'},0);
+
+    editTool='edit_xlsx';
+    const formulaSheet='Копія листопада';
+    const formulaChat=useAttachment ? await models.ChatConversation.create({user:user.id,modelId}) : filterChat;
+    async function editConditionalBook(source,message,filename,range,operations,files=[]) {
+      expectedSource=source.file.id;
+      const inspect={fileId:expectedSource,sheet:formulaSheet,range,where:null,offset:0};
+      const {selection}=engine.inspect(engine.load(source.buffer),inspect);
+      steps.push({name:'inspect_xlsx',firstInspection:true,args:inspect},
+        {name:editTool,args:{fileId:expectedSource,sourceChecksum:source.file.checksum,filename:'suggested.xlsx',
+          selectionId:selection.id,expectedRows:selection.matchingRows,operations}});
+      const id=await send(message,undefined,files,formulaChat);
+      const turn=await models.ChatTurn.findOne({turnId:id});
+      assert.equal(turn.xlsxEditPlan.sourceFileId,expectedSource);
+      assert.equal(turn.xlsxEditPlan.sourceChecksum,source.file.checksum);
+      const jobs=await Job.find({turn:turn._id});
+      assert.equal(jobs.length,1);
+      assert.equal(jobs[0].adapter,'xlsx-v1');
+      assert.equal(jobs[0].plan.filename,filename);
+      assert.deepEqual(jobs[0].plan.operations,operations);
+      assert.equal(jobs[0].selection.id,selection.id);
+      await queue.runOnce();
+      await worker.recoverExpired();
+      const output=await attachment(id);
+      assert.equal(output.file.originalName,filename);
+      assert.equal(output.file.documentEdit.sourceFileId,source.file.id);
+      assert.equal(output.file.documentEdit.sourceChecksum,source.file.checksum);
+      assert.equal(output.file.documentEdit.resultChecksum,output.file.checksum);
+      assert.deepEqual((await store.read(user.id,source.file.id)).buffer,source.buffer);
+      return output;
+    }
+    const formulas=[
+      {type:'set_formula',range:'E2:E3',formula:'=IF(B2>=3,D2,0)'},
+      {type:'set_formula',range:'F2:F3',formula:'=IFERROR(D2/(B2-2),-1)'},
+    ];
+    const conditional=await editConditionalBook(cleared,
+      'У попередній книзі на аркуші «Копія листопада» зміни клітинки E2:F3. Для E2:E3 запиши формулу =IF(B2>=3,D2,0), для F2:F3 запиши формулу =IFERROR(D2/(B2-2),-1). Формули наведено для рядка 2. У рядку 3 змісти відносні посилання на один рядок вниз. Поверни файл під назвою GPTiti_if_iferror_test.xlsx.',
+      'GPTiti_if_iferror_test.xlsx','B2:F3',formulas,useAttachment ? [{fileId:cleared.file.id,storage:'private'}] : []);
+    assert.equal(conditional.file.documentEdit.formulaTargets,4);
+    assert.equal(conditional.file.documentEdit.verifiedFormulas,4);
+    const updated=await editConditionalBook(conditional,
+      'У попередній книзі на аркуші «Копія листопада» зміни кількість у B3 з 2 на 4. Поверни файл під назвою GPTiti_if_iferror_recalc.xlsx.',
+      'GPTiti_if_iferror_recalc.xlsx','B3',[{type:'set_value',column:'B',value:4,expected:null}]);
+    assert.equal(updated.file.documentEdit.changed,1);
+    assert.equal(updated.file.documentEdit.valueRecalculation.verifiedCount,3);
+    assert.equal(updated.file.documentEdit.valueRecalculation.unverifiedCount,0);
+    for (const [output,quantity] of [[conditional,2],[updated,4]]) {
+      const workbook=new (require('exceljs').Workbook)();
+      await workbook.xlsx.load(output.buffer);
+      const sheet=workbook.getWorksheet(formulaSheet);
+      const total=quantity*10.25;
+      const expected={
+        E2:['IF(B2>=3,D2,0)',13.5], E3:['IF(B3>=3,D3,0)',quantity===2?0:total],
+        F2:['IFERROR(D2/(B2-2),-1)',13.5], F3:['IFERROR(D3/(B3-2),-1)',quantity===2?-1:20.5],
+      };
+      for (const [address,[expression,value]] of Object.entries(expected)) {
+        assert.equal(sheet.getCell(address).formula,expression);
+        assert.equal(sheet.getCell(address).result,value);
+      }
+      assert.deepEqual(workbook.worksheets.map(s=>s.name),sortedBook.worksheets.map(s=>s.name));
+      for (const original of sortedBook.worksheets) {
+        const result=workbook.getWorksheet(original.name);
+        original.eachRow(row=>row.eachCell(cell=>{
+          const ownSheet=original.name===formulaSheet;
+          const value=ownSheet && cell.address==='B3'?quantity:
+            ownSheet && cell.address==='D3'?{formula:'ROUND(B3*C3,2)',result:total}:cell.value;
+          assert.deepEqual(result.getCell(cell.address).value,value,original.name+'!'+cell.address);
+          assert.equal(result.getCell(cell.address).numFmt,cell.numFmt);
+        }));
+      }
+    }
     assert.equal(steps.length,0);
   });
 }

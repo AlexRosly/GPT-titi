@@ -92,7 +92,7 @@ test('formatted numbers also work without formulas and keep their raw values in 
 
 test('unsupported, circular, external, erroneous and oversized calculations fail at their cell', async () => {
   for (const [expression, error] of [
-    ['IF(1,2,3)','XLSX_FORMULA_UNSUPPORTED'], ['[Other.xlsx]Data!B1','XLSX_FORMULA_UNSUPPORTED'],
+    ['ABS(1)','XLSX_FORMULA_UNSUPPORTED'], ['[Other.xlsx]Data!B1','XLSX_FORMULA_UNSUPPORTED'],
     ["'Other'!A1",'XLSX_FORMULA_SHEET_NOT_FOUND'], ['B1/0','XLSX_FORMULA_DIV_ZERO'],
     ['A1+1','XLSX_FORMULA_CYCLE'], ['B1+1','XLSX_FORMULA_NON_NUMERIC'],
     ['SUM(C1:C1048576)','XLSX_FORMULA_LIMIT'],

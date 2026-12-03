@@ -310,6 +310,17 @@ const allQuoted = /^(?:усі|всі|все|all|wszystkie)\s+(?=[«“„"'])/iu
 const quoteAtStart = new RegExp('^(?:' + quotedText.source + ')', 'u');
 const outsideQuotes = text => text.replace(quotedText, span => '#'.repeat(span.length));
 
+// For ordinary cell edits, bind a filename only from a separate, explicit output instruction.
+function requestedCopyName(message) {
+  const unquoted = outsideQuotes(message);
+  const returning = returnVerb.exec(unquoted);
+  if (!returning || !/[.!]\s*$/u.test(unquoted.slice(0, returning.index))) return;
+  const name = copyRequest.exec(message.slice(returning.index))?.groups?.filename;
+  if (!name) return;
+  try { return require('../files/validation').safeName(name.replace(/^[«"]|[»"]$/gu, '')); }
+  catch { return; }
+}
+
 function matchFindReplace(message) {
   if (!replaceCommand.test(message)) return;
   const unquoted = outsideQuotes(message);
@@ -566,4 +577,4 @@ function match(message) {
   return {action,plan:{operation:'append_sheet',sheetName},sourceText,error};
 }
 
-module.exports = {match};
+module.exports = {match, requestedCopyName};

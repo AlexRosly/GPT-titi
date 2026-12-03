@@ -1,6 +1,6 @@
 const {fail} = require('../files/validation');
 const formula = require('./formula');
-const {effective} = require('./formulaEdit');
+const {effective, inputValue} = require('./formulaEdit');
 const policy = require('./policy');
 
 const maxFormulaCells = 400000;
@@ -145,7 +145,6 @@ function build(book, originalSheet, selection, operations, expectedChanges) {
         affected.add(item);
         return;
       }
-      if (size>maxReferences) item.problem='XLSX_FORMULA_LIMIT';
       if (size<=candidates) {
         for(let r=r1;r<=r2;r++) for(let c=c1;c<=c2;c++) addReference({sheet:from.sheet,c,r});
         return;
@@ -183,10 +182,7 @@ function build(book, originalSheet, selection, operations, expectedChanges) {
         if (!state) throw fail('XLSX_FORMULA_SHEET_NOT_FOUND');
         const driver = state.drivers.get(address);
         if (driver) return calculate(driver,depth+1);
-        const cell = readCell(state,ref.r,ref.c);
-        if (cell?.type === 'e') throw fail('XLSX_FORMULA_INPUT_ERROR');
-        if (cell?.type === 'd') throw fail('XLSX_FORMULA_NON_NUMERIC');
-        return cell?.value ?? null;
+        return inputValue(readCell(state,ref.r,ref.c));
       }));
       return item.result;
     } catch (error) {

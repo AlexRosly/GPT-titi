@@ -15,7 +15,8 @@ const outputClause = /(?<![\p{L}\p{N}_])(?:поверни|поверніть|з�
 function chooseSource(message, attached, prior) {
   if (typeof message !== 'string') return null;
   const text = normalize(message);
-  const structure = require('./sheetRequest').match(message);
+  const sheetRequest = require('./sheetRequest');
+  const structure = sheetRequest.match(message);
   if (structure?.ignored) return null;
   const context = structure ? normalize(structure.sourceText) : text;
   if (guidance.test(context) || otherFormat.test(context)) return null;
@@ -61,6 +62,10 @@ function chooseSource(message, attached, prior) {
   const ids = [...new Set(candidates.map(f => String(f.fileId)))];
   if (ids.length === 1) {
     if (structure?.error) return {error:structure.error};
+    if (!structure) {
+      const requestedFilename = sheetRequest.requestedCopyName(message);
+      if (requestedFilename) return {sourceFileId:ids[0], requestedFilename};
+    }
     return {sourceFileId:ids[0],...structure?.plan};
   }
   return {error:ids.length ? 'XLSX_SOURCE_AMBIGUOUS' : 'XLSX_SOURCE_REQUIRED'};

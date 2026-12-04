@@ -16,9 +16,9 @@ const reference = /^(?:(('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!))?(\$?)([A-Z]{
 const referenceError = /^(?:(?:'(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?#REF!/iu;
 // These functions have explicit inputs. Their references can be indexed even
 // though this numeric evaluator cannot produce their results.
-const staticFunctions = new Set(['ABS','AVERAGE','MIN','MAX','COUNT','COUNTA','PRODUCT','COUNTIF','MATCH']);
-const lookupFunctions = new Set(['VLOOKUP','XLOOKUP']);
-const computedFunctions = new Set(['SUM','ROUND','SUMPRODUCT','IF','IFERROR','SUMIFS','COUNTIFS',...lookupFunctions]);
+const staticFunctions = new Set(['ABS','AVERAGE','MIN','MAX','COUNT','COUNTA','PRODUCT','COUNTIF']);
+const lookupFunctions = new Set(['VLOOKUP','XLOOKUP','MATCH']);
+const computedFunctions = new Set(['SUM','ROUND','SUMPRODUCT','IF','IFERROR','SUMIFS','COUNTIFS','INDEX',...lookupFunctions]);
 const comparisons = ['<>','<=','>=','=','<','>'];
 const maxReferences = 1000000;
 // A calculation error may include the address of the referenced formula that raised it.
@@ -51,16 +51,27 @@ function validCriteriaArgs(name,args) {
   });
 }
 
+const rangeArgument = arg => arg && ['ref','range','refError'].includes(arg.kind);
+function isVector(arg) {
+  if (arg.kind === 'refError') return true;
+  const {height,width} = rangeBounds(arg);
+  return height === 1 || width === 1;
+}
+function validIndexArgs(args) {
+  const [source,row,column] = args;
+  return (args.length === 2 || args.length === 3) && rangeArgument(source) &&
+    scalarShape(row) && (column ? scalarShape(column) : isVector(source));
+}
 function validLookupArgs(name,args) {
   const [key, keys, result, option, mode, direction] = args;
-  const range = arg => arg && ['ref','range','refError'].includes(arg.kind);
   const literal = (arg,n) => arg?.kind === 'number' && arg.value === n;
-  if (!key || !scalarShape(key) || !range(keys)) return false;
+  if (!key || !scalarShape(key) || !rangeArgument(keys)) return false;
+  if (name === 'MATCH') return args.length === 3 && literal(result,0) && isVector(keys);
   if (name === 'VLOOKUP') {
     return args.length === 4 && result.kind === 'number' && Number.isInteger(result.value) &&
       (literal(option,0) || option.kind === 'false');
   }
-  if (args.length < 3 || args.length > 6 || !range(result)) return false;
+  if (args.length < 3 || args.length > 6 || !rangeArgument(result)) return false;
   if ((option && !scalarShape(option)) || (mode && !literal(mode,0)) || (direction && !literal(direction,1))) return false;
   if (keys.kind === 'refError' || result.kind === 'refError') return true;
   const lookup = rangeBounds(keys), output = rangeBounds(result);
@@ -166,7 +177,8 @@ function parse(input, dc = 0, dr = 0, dependenciesOnly = false, visitReference, 
         guardedRefError = outerRefError;
         while (take(',')) args.push(functionArgument(name,args.length));
         if ((criteriaFunctions.has(name) && !validCriteriaArgs(name,args)) ||
-            (lookupFunctions.has(name) && !validLookupArgs(name,args))) {
+            (lookupFunctions.has(name) && !validLookupArgs(name,args)) ||
+            (name === 'INDEX' && !validIndexArgs(args))) {
           if (!dependenciesOnly) invalid();
           calculable = false;
         }
@@ -245,6 +257,17 @@ function equalNumbers(a,b) {
   if (Math.abs(a-b) > Math.max(Math.abs(a),Math.abs(b))*1e-14) return false;
   return a.toExponential(14) === b.toExponential(14);
 }
+function matchNumbers(a,b) {
+  if (a === b) return true;
+  if (Math.abs(a-b) > Math.max(Math.abs(a),Math.abs(b))*1e-14) return false;
+  // Adjacent floats cover arithmetic roundoff such as 0.1+0.2 versus 0.3.
+  // Wider near-ties can compare differently in spreadsheet engines. Skipping
+  // such a candidate could return a later occurrence or a false missing key.
+  const numbers = new Float64Array([a,b]);
+  const [left,right] = new BigUint64Array(numbers.buffer);
+  if (left === right+1n || right === left+1n) return true;
+  return invalid();
+}
 function compareNumbers(a,op,b) {
   const order = equalNumbers(a,b) ? 0 : Math.sign(a-b);
   switch (op) {
@@ -321,28 +344,23 @@ function evaluateCriteria({name,args},read) {
   return sum ? total.result() : count;
 }
 
-// A lookup reads the key vector in order and only the result at its first match.
-function evaluateLookup({name,args},read) {
-  const vertical = name === 'VLOOKUP';
-  const [keyArg, keysArg, resultArg, fallback] = args;
-  const sourceArgs = vertical ? [keysArg] : [keysArg,resultArg];
-  for (const arg of sourceArgs) {
-    if (arg.kind === 'refError') throw fail('XLSX_FORMULA_REF_ERROR');
-    const sheet = (arg.from || arg).sheet;
-    if (sheet && read.validateSheet) read.validateSheet(sheet);
-  }
-  const keys = rangeBounds(keysArg), out = vertical ? keys : rangeBounds(resultArg);
-  const columnOffset = vertical ? resultArg.value-1 : 0;
-  if (vertical && columnOffset < 0) throw fail('XLSX_FORMULA_INPUT_ERROR');
-  if (vertical && columnOffset >= keys.width) throw fail('XLSX_FORMULA_REF_ERROR');
-  const horizontal = !vertical && keys.width > 1;
+function checkedRange(arg,read) {
+  if (arg.kind === 'refError') throw fail('XLSX_FORMULA_REF_ERROR');
+  const bounds = rangeBounds(arg);
+  if (bounds.sheet && read.validateSheet) read.validateSheet(bounds.sheet);
+  return bounds;
+}
+
+// Scan in worksheet order and stop at the first exact match. The caller decides
+// whether to return its position, read the corresponding value, or use a fallback.
+function exactPosition(name,keyArg,keys,horizontal,read) {
   const length = horizontal ? keys.width : keys.height;
   if (length > maxReferences) throw fail('XLSX_FORMULA_LIMIT');
   const key = keyArg.kind === 'text' ? keyArg.value : evaluate(keyArg,read);
   if (typeof key !== 'number' && typeof key !== 'string') throw fail('XLSX_FORMULA_NON_NUMERIC');
-  if (vertical && typeof key === 'string') {
+  if (name !== 'XLOOKUP' && typeof key === 'string') {
     if (key.length > 255) {
-      if ([...key].length <= 255) invalid(); // Surrogate pair counting depends on workbook compatibility.
+      if (name === 'MATCH' || [...key].length <= 255) invalid();
       throw fail('XLSX_FORMULA_INPUT_ERROR');
     }
     if (/[?*~]/u.test(key)) invalid();
@@ -358,12 +376,51 @@ function evaluateLookup({name,args},read) {
       throw error;
     }
     if (typeof value === 'boolean' || (value === null && (key === 0 || key === ''))) invalid();
+    // Calc can match a text key to a number's formatted display, including
+    // arbitrary custom labels. Reading its raw number cannot rule out a match.
+    if (name === 'MATCH' && typeof key === 'string' && typeof value === 'number') invalid();
     if (typeof value !== typeof key) continue;
-    if ((typeof value === 'string' ? value.toLowerCase() : value) !== wanted) continue;
-    return scalar(read({sheet:out.sheet,r:out.row+row,c:out.column+column+columnOffset}));
+    const candidate = typeof value === 'string' ? value.toLowerCase() : value;
+    if (candidate === wanted || name === 'MATCH' && typeof value === 'number' && matchNumbers(value,key)) return i;
   }
-  if (!vertical && fallback && fallback.kind !== 'omitted') return scalar(evaluate(fallback,read));
-  throw fail('XLSX_FORMULA_NOT_FOUND');
+  return -1;
+}
+
+function evaluateLookup({name,args},read) {
+  const [keyArg, keysArg, resultArg, fallback] = args;
+  const keys = checkedRange(keysArg,read);
+  const out = name === 'XLOOKUP' ? checkedRange(resultArg,read) : keys;
+  const vertical = name === 'VLOOKUP';
+  const columnOffset = vertical ? resultArg.value-1 : 0;
+  if (columnOffset < 0) throw fail('XLSX_FORMULA_INPUT_ERROR');
+  if (columnOffset >= out.width) throw fail('XLSX_FORMULA_REF_ERROR');
+  const horizontal = !vertical && keys.width > 1;
+  const i = exactPosition(name,keyArg,keys,horizontal,read);
+  if (i < 0) {
+    if (name === 'XLOOKUP' && fallback && fallback.kind !== 'omitted') return scalar(evaluate(fallback,read));
+    throw fail('XLSX_FORMULA_NOT_FOUND');
+  }
+  if (name === 'MATCH') return i+1;
+  return scalar(read({sheet:out.sheet,r:out.row+(horizontal ? 0 : i),c:out.column+(horizontal ? i : 0)+columnOffset}));
+}
+
+function evaluateIndex({args:[source,rowArg,columnArg]},read) {
+  const range = checkedRange(source,read);
+  if (range.height*range.width > maxReferences) throw fail('XLSX_FORMULA_LIMIT');
+  function position(arg) {
+    const value = scalar(evaluate(arg,read));
+    // Zero can select a whole row/column and fractional selectors require coercion.
+    if (!Number.isInteger(value) || value === 0) invalid();
+    if (value < 0) throw fail('XLSX_FORMULA_INPUT_ERROR');
+    return value;
+  }
+  const first = position(rowArg);
+  const rowVector = !columnArg && range.height === 1 && range.width > 1;
+  const row = rowVector ? 1 : first;
+  let column = columnArg ? position(columnArg) : 1;
+  if (rowVector) column = first;
+  if (row > range.height || column > range.width) throw fail('XLSX_FORMULA_REF_ERROR');
+  return scalar(read({sheet:range.sheet,r:range.row+row-1,c:range.column+column-1}));
 }
 
 function rounded(value, places) {
@@ -420,6 +477,7 @@ function evaluate(tree, read, vectorRound = false) {
         }
       }
       if (criteriaFunctions.has(tree.name)) return evaluateCriteria(tree,read);
+      if (tree.name === 'INDEX') return evaluateIndex(tree,read);
       if (lookupFunctions.has(tree.name)) return evaluateLookup(tree,read);
       const values = tree.args.map(arg => evaluate(arg,read,tree.name === 'SUMPRODUCT'));
       if (tree.name === 'ROUND') {

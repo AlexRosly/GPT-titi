@@ -83,3 +83,22 @@ test('inspects the actual blank outside the used width and rejects occupied or m
     }
   }
 });
+
+test('binds the Ukrainian INDEX/MATCH acceptance prompt to five formulas and one blank', () => {
+  const position = '=MATCH(A2,$A$2:$A$3,0)';
+  const amount = '=INDEX($D$2:$D$3,MATCH(A2,$A$2:$A$3,0))';
+  const fallback = '=IFERROR(INDEX($D$2:$D$3,MATCH("Маркер",$A$2:$A$3,0)),-1)';
+  const body = `У L2 запиши ${position}, у M2 запиши ${amount}. ` +
+    `У L3 та M3 повтори ці формули з відносним посиланням на A3. У N2 запиши ${fallback}, N3 залиш порожньою`;
+  const request = turn(body,'L2:N3');
+  const plan = explicit.intent(request);
+  assert.deepEqual(plan.operations,[
+    {type:'set_formula',range:'L2:L3',formula:position},
+    {type:'set_formula',range:'M2:M3',formula:amount},
+    {type:'set_formula',range:'N2',formula:fallback},
+  ]);
+  assert.deepEqual(plan.blanks,['N3']);
+  assert.equal(explicit.nextTool(request),'inspect_xlsx');
+  const verified = selection({range:range('L2:N3'),requestedBlanksVerified:true});
+  assert.equal(explicit.nextTool({...request,computeState:{xlsxSelections:{id:verified}}}),'edit_xlsx');
+});

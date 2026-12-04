@@ -146,3 +146,38 @@ test('scalar anchor support keeps spill ranges outside the numeric cache writer'
   assert.equal(price.report.valueRecalculation.clearedRangeCells,1);
   assert.deepEqual(values(price.book,'Data','C1:C2'),[null,null]);
 });
+
+test('saved INDEX/MATCH expressions follow source edits, row insertion and cross-sheet copying', async () => {
+  const keys = "'Ціни дані'!$A$2:$A$4";
+  const totals = "'Ціни дані'!$C$2:$C$4";
+  const position = `IFERROR(MATCH($A1,${keys},0),-1)`;
+  const amount = `IFERROR(INDEX(${totals},MATCH($A1,${keys},0)),-1)`;
+  const manifest = {sheets: [
+    {name:'Перевірка',rows:[['папка',typed(position),typed(amount),typed('SUM(C1:C3)')],['Зошит'],['Маркер']]},
+    {name:'Ціни дані',rows:[['Назва','Ціна','Сума'],['Папка',10.25,typed('B2*2')],
+      ['Зошит',4.5,typed('B3*3')],['Папка',3.5,typed('B4*2')]]},
+    {name:'Копія',rows:[['Маркер'],['Папка']]},
+  ]};
+  const generated = await artifacts.renderOutput({filename:'index-match.xlsx'},JSON.stringify(manifest));
+  const original = engine.load(generated.buffer);
+  assert.deepEqual(values(original,'Перевірка','B1:D1'),[1,20.5,20.5]);
+  const filled = await edit(original,'Перевірка','B1:C3',[
+    setFormula('B1:B3',position),setFormula('C1:C3',amount),
+  ]);
+  assert.deepEqual(values(filled.book,'Перевірка','B1:C3'),[1,20.5,2,13.5,-1,-1]);
+  assert.equal(values(filled.book,'Перевірка','D1')[0],33);
+  const price = await edit(filled.book,'Ціни дані','B2',[literal('B',9)]);
+  assert.equal(values(price.book,'Перевірка','D1')[0],30.5);
+  const key = await edit(price.book,'Ціни дані','A2',[literal('A','Маркер')]);
+  assert.deepEqual(values(key.book,'Перевірка','B1:C3'),[3,7,2,13.5,1,18]);
+  assert.equal(values(key.book,'Перевірка','D1')[0],38.5);
+  const inserted = await structure(insertRows,key.book,{sheetName:'Ціни дані',beforeRow:2,count:1});
+  const copied = await structure(copy,inserted.book,{
+    fromSheet:'Перевірка',sheetName:'Копія',sourceRange:'B1:C2',destination:'E1',
+  });
+  assert.deepEqual(values(copied.book,'Копія','E1:F2'),[1,18,3,7]);
+  assert.deepEqual(expressions(copied.book,'Копія','E2:F2'),[
+    "IFERROR(MATCH($A2,'Ціни дані'!$A$3:$A$5,0),-1)",
+    "IFERROR(INDEX('Ціни дані'!$C$3:$C$5,MATCH($A2,'Ціни дані'!$A$3:$A$5,0)),-1)",
+  ]);
+});

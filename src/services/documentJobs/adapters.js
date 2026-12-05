@@ -1,8 +1,8 @@
 // Adapter identity is stored with the job and survives a worker deployment.
 const {fail}=require('../files/validation');
-function excelSummary(r) {
+function excelSummary(r, language) {
   if (r.formulaTargets != null)
-    return `Edited Excel copy attached. Wrote ${r.formulaTargets} formula cells. Reopened the copy and verified the expressions and numeric results of ${r.verifiedFormulas} cells.`;
+    return require('./formulaFeedback').summary(r, language);
   const changed = `Edited Excel copy attached. Processed ${r.processedRows} source rows and changed ${r.changed} cells.`;
   const skipped = ` Preserved ${r.formulaSkipped} targeted formula cells and skipped ${r.nonNumericSkipped} non-numeric or blank cells in numeric operations.`;
   const calculation = r.valueRecalculation;

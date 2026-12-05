@@ -28,25 +28,49 @@ test.after(async()=>{
  try{if(databasePrepared)await mongoose.connection.dropDatabase();}
  finally{try{if(releaseDatabaseLock)await mongoose.disconnect();}finally{releaseDatabaseLock?.();}}
 });
-async function setup(t,apiMode='chat_completions',failure=null,{inspections=1,pricing={inputPerM:.1,outputPerM:.2},formulaEdit=false}={}){
+async function setup(t,apiMode='chat_completions',failure=null,{inspections=1,pricing={inputPerM:.1,outputPerM:.2},formulaEdit=false,document}={}){
  const id=crypto.randomUUID(),modelId='xlsx-'+id;
  const user=await models.User.create({email:id+'@example.test',name:'Xlsx integration',status:'active',appTokens:100000});
  await models.ChatModels.create({modelId,enabled:true,...pricing,apiMode,...(apiMode==='responses'?{reasoningEffort:'low'}:{})});
  const conversation=await models.ChatConversation.create({user:user.id,modelId});
- const original=await store.create({user:user.id,name:'source.xlsx',mimetype:require('../../src/services/files/office').mimes.xlsx,buffer:input});
- const payload={clientMessageId:crypto.randomUUID(),conversationId:conversation.id,modelId,message:formulaEdit?'Write ROUND(A2*1.5,2) down B2:B10001 and return the verified copy.':'Multiply B2:B10001 by 2, keep all formulas and other content. Return edited copy.',files:[{fileId:original.id,storage:'private'}]};
+ const original=await store.create({user:user.id,name:'source.xlsx',mimetype:require('../../src/services/files/office').mimes.xlsx,buffer:document?.input || input});
+ const attachments=[{fileId:original.id,storage:'private'}];
+ if(document?.prior){
+   await models.ChatMessage.create({user:user.id,conversation:conversation.id,modelId,role:'assistant',
+     content:'Source workbook attached.',attachments:[{...attachments[0],originalName:'source.xlsx',mimetype:original.mimetype,size:original.size}]});
+ }
+ const message = document?.message || (formulaEdit?'Write ROUND(A2*1.5,2) down B2:B10001 and return the verified copy.':'Multiply B2:B10001 by 2, keep all formulas and other content. Return edited copy.');
+ const payload={clientMessageId:crypto.randomUUID(),conversationId:conversation.id,modelId,message,files:document?.prior?[]:attachments};
+ const inspectArgs = {fileId:original.id,sheet:document?.sheet || 'Дані',range:document?.range || 'A2:E10001',where:null,offset:0};
+ const sourceBook = document ? engine.load(document.input) : book;
+ const selected = document ? engine.inspect(sourceBook,inspectArgs).selection : selection;
+ const editArgs = {
+   fileId:original.id,sourceChecksum:sourceBook.checksum,filename:'edited.xlsx',
+   selectionId:selected.id,expectedRows:selected.matchingRows,
+   operations:document?.operations || (formulaEdit
+     ? [{type:'set_formula',range:'B2:B10001',formula:'ROUND(A2*1.5,2)'}]
+     : [{column:'B',type:'multiply',value:2,expected:null}]),
+ };
  let calls=0;const usage={prompt_tokens:100,completion_tokens:20,total_tokens:120};
- const makeCall=()=>{
+ const makeCall=req=>{
   calls++;assert.ok(calls<=inspections+1,'No provider call during background processing or recovery');
-  const call={id:'action-'+calls,type:'function',function:calls<=inspections?{name:'inspect_xlsx',arguments:JSON.stringify({fileId:original.id,sheet:'Дані',range:'A2:E10001',where:null,offset:0})}:{name:'edit_xlsx',arguments:JSON.stringify({fileId:original.id,sourceChecksum:book.checksum,filename:'edited.xlsx',selectionId:selection.id,expectedRows:10000,operations:formulaEdit?[{type:'set_formula',range:'B2:B10001',formula:'ROUND(A2*1.5,2)'}]:[{column:'B',type:'multiply',value:2,expected:null}]})}};
-  return call;
+  const inspecting = calls<=inspections;
+  const name = inspecting?'inspect_xlsx':'edit_xlsx';
+  if(document){
+    assert.equal(req.tool_choice?.function?.name || req.tool_choice?.name,name);
+    assert.deepEqual(req.tools.map(tool=>(tool.function || tool).name).sort(),['edit_xlsx','inspect_xlsx']);
+  }
+  return {id:'action-'+calls,type:'function',function:{
+    name,
+    arguments:JSON.stringify(inspecting?inspectArgs:editArgs),
+  }};
  };
  t.mock.method(Completions.prototype,'create',req=>{
-  assert.equal(apiMode,'chat_completions');const call=makeCall();
+  assert.equal(apiMode,'chat_completions');const call=makeCall(req);
   if(req.stream)return(async function*(){yield {choices:[{delta:{tool_calls:[{...call,index:0}]},finish_reason:'tool_calls'}],usage};})();
   return Promise.resolve({choices:[{message:{tool_calls:[call]},finish_reason:'tool_calls'}],usage});
  });
- t.mock.method(Responses.prototype,'create',async function*(){assert.equal(apiMode,'responses');const call=makeCall(),id='resp-'+calls;
+ t.mock.method(Responses.prototype,'create',async function*(req){assert.equal(apiMode,'responses');const call=makeCall(req),id='resp-'+calls;
   if(calls===2&&failure==='http')throw Object.assign(Error('Rejected'),{status:400,code:'invalid_request_error'});
   yield {type:'response.created',response:{id}};
   if(calls===2&&failure==='eof')return;
@@ -58,6 +82,88 @@ async function setup(t,apiMode='chat_completions',failure=null,{inspections=1,pr
  if(!failure){assert.equal(turn.status,'processing');assert.equal(turn.computeState.documentJob.active,true);assert.equal(calls,inspections+1);}
  return {user,original,turn,payload,calls:()=>calls};
 }
+const dateCases = require('../xlsx/multilingualDateCases');
+const transportCases = [
+  {apiMode:'chat_completions',lang:'ar',expectedLanguage:'ar',summary:/\p{Script=Arabic}/u},
+  {apiMode:'responses',lang:'en',expectedLanguage:'en',summary:/verified/i,prior:true},
+  {apiMode:'responses',lang:'pl',expectedLanguage:'pl',summary:/sprawdzono/i},
+  {apiMode:'chat_completions',lang:'de',expectedLanguage:'de',summary:/geprüft/i},
+  {apiMode:'chat_completions',lang:'mixed',expectedLanguage:'uk',summary:/перевір/iu},
+  {apiMode:'responses',lang:'uk',expectedLanguage:'uk',summary:/перевір/iu},
+  {apiMode:'chat_completions',lang:'uk',suffix:' Відповідай англійською.',expectedLanguage:'en',summary:/verified/i},
+];
+for (const item of transportCases) {
+ test(`${item.apiMode} persists ${item.expectedLanguage} summary on resumed multilingual date edit (${item.lang})`,opts,async t=>{
+   const {Workbook}=require('exceljs');
+   const fixture=new Workbook(),target=fixture.addWorksheet(dateCases.sheet);
+   target.getCell('B2').value=3;target.getCell('B3').value=2;
+   const source=Buffer.from(await fixture.xlsx.writeBuffer());
+   const operations=Object.entries(dateCases.expected).map(([range,[formula]])=>({type:'set_formula',range,formula:'='+formula}));
+   const request = item.prior ? dateCases.requests.en.replace('attached workbook','previous workbook') : dateCases.requests[item.lang];
+   const ctx=await setup(t,item.apiMode,null,{document:{input:source,sheet:dateCases.sheet,range:'O2:R3',operations,
+     message:request+(item.suffix || ''),prior:item.prior}});
+   assert.equal(ctx.turn.xlsxEditPlan.sourceFileId,ctx.original.id);
+   assert.equal(ctx.turn.xlsxEditPlan.requestedFilename,dateCases.filename);
+   assert.equal(ctx.turn.xlsxEditPlan.responseLanguage,item.expectedLanguage);
+   const real=processXlsx.run;
+   const interrupted=t.mock.method(processXlsx,'run',(buffer,action,args,options)=>{
+     if(action!=='chunks')return real(buffer,action,args,options);
+     return real(buffer,action,args,{...options,onChunk:async chunk=>{
+       await options.onChunk(chunk);
+       throw Object.assign(new Error('restart after committed chunk'),{fileError:'DOCUMENT_WORKER_CRASH'});
+     }});
+   });
+   await queue.runOnce();
+   const saved=await Job.findOne({turnId:ctx.turn.turnId});
+   assert.equal(saved.status,'queued');assert.ok(saved.cursor>0);
+   assert.equal(await Chunk.countDocuments({job:saved._id}),1);
+   interrupted.mock.restore();
+   await Job.updateOne({_id:saved._id},{$set:{notBefore:new Date(0)}});
+   await queue.runOnce();
+   const ready=await models.ChatTurn.findById(ctx.turn._id);
+   const summary=ready.providerResult.assistantText;
+   assert.match(summary,item.summary);
+   assert.equal((summary.match(/8|٨/gu)||[]).length,2);
+   await worker.recoverExpired();await worker.recoverExpired();
+   const complete=await models.ChatTurn.findById(ctx.turn._id);
+   assert.equal(complete.status,'completed');
+   const message=await models.ChatMessage.findById(complete.assistantMessage);
+   assert.equal(message.content,summary);
+   assert.equal(message.computation.status,'completed');
+   assert.equal(message.attachments.length,1);
+   const result=await store.read(ctx.user.id,message.attachments[0].fileId);
+   assert.equal(result.file.originalName,dateCases.filename);
+   assert.equal(result.file.documentEdit.formulaTargets,8);
+   assert.equal(result.file.documentEdit.verifiedFormulas,8);
+   const reopened=new Workbook();
+   await reopened.xlsx.load(result.buffer);
+   const cells=reopened.getWorksheet(dateCases.sheet);
+   for(const [address,[formula,value]] of Object.entries(dateCases.expected)){
+     assert.equal(cells.getCell(address).formula,formula);
+     assert.equal(cells.getCell(address).result,value);
+   }
+   assert.equal(cells.getCell('B2').value,3);assert.equal(cells.getCell('B3').value,2);
+   assert.deepEqual((await store.read(ctx.user.id,ctx.original.id)).buffer,source);
+   assert.equal(await models.ChatBillingLedger.countDocuments({turnId:ctx.turn.turnId}),1);
+   assert.equal(ctx.calls(),2);
+ });
+}
+test('unsupported localized formula is refused before reservation or attachment',opts,async()=>{
+  const modelId='date-guard-'+crypto.randomUUID();
+  const user=await models.User.create({email:modelId+'@example.test',name:'Formula guard',status:'active',appTokens:100000});
+  await models.ChatModels.create({modelId,enabled:true,inputPerM:.1,outputPerM:.2});
+  const chat=await models.ChatConversation.create({user:user.id,modelId});
+  const fixture=new (require('exceljs').Workbook)();fixture.addWorksheet('Дані').getCell('A2').value=3.5;
+  const source=Buffer.from(await fixture.xlsx.writeBuffer());
+  const original=await store.create({user:user.id,name:'source.xlsx',mimetype:require('../../src/services/files/office').mimes.xlsx,buffer:source});
+  const message='У прикріпленій книзі на аркуші «Дані» зміни клітинки B2:B3. У B2 запиши =SUMME(A2; 1,5), B3 залиш порожньою. Поверни файл під назвою output.xlsx.';
+  const payload={clientMessageId:crypto.randomUUID(),conversationId:chat.id,modelId,message,files:[{fileId:original.id,storage:'private'}]};
+  await assert.rejects(accept({userId:user.id,payload}), e=>e.protocolError?.code==='XLSX_FORMULA_LOCALE_UNSUPPORTED' && /формул/iu.test(e.protocolError.message));
+  assert.equal(await models.ChatTurn.countDocuments({conversation:chat.id}),0);
+  assert.equal((await models.User.findById(user.id)).reservedAppTokens,0);
+  assert.equal(await File.countDocuments({user:user.id}),1);
+  assert.deepEqual((await store.read(user.id,original.id)).buffer,source);
+});
 test('diagnostic report reads an existing XLSX turn without mutations or provider calls',opts,async t=>{
  const ctx=await setup(t,'responses');
  const before=(await models.ChatTurn.findById(ctx.turn._id)).toObject();

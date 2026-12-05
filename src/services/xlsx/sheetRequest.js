@@ -302,13 +302,30 @@ function matchNamedEdit(message,action,operation) {
 const replaceCommand = /(?<![\p{L}\p{N}_])(?:(?:знайди|знайдіть|найди|найдите|find|znajdź)\s+(?:і|й|та|и|and|i)\s+)?(?:заміни|замініть|замени|замените|replace|zamień)(?![\p{L}\p{N}_])/iu;
 const findCommand = /(?<![\p{L}\p{N}_])(?:знайди|знайдіть|найди|найдите|find|znajdź)(?![\p{L}\p{N}_])/iu;
 const replaceFoundWith = /^\s*,?\s*(?:(?:і|й|та|и|and|i)\s+)?(?:заміни|замініть|замени|замените|replace|zamień)\s+(?:(?:його|їх|цей\s+текст|его|их|it|them|je)\s+)?(?:на|with|to|na)\s+/iu;
-const quotedText = /«([^«»]*)»|“([^“”]*)”|„([^„”]*)”|"([^"]*)"|(?<![\p{L}\p{N}_])'((?:[^']|'')*)'/gu;
+const quotedText = /«([^«»]*)»|“([^“”]*)”|„([^„“”]*)[“”]|"([^"]*)"|(?<![\p{L}\p{N}_])'((?:[^']|'')*)'/gu;
 const rangeLocation = /(?<![\p{L}\p{N}_])(?:(?:у|в)\s+(?:діапазоні|диапазоне)|(?:in|within)\s+(?:the\s+)?range|w\s+zakresie)\s+/iu;
 const textLabel = /^(?:(?:усі|всі|все|all|wszystkie)\s+)?(?:клітинки\s+з\s+(?:точним\s+)?текстом|комірки\s+з\s+текстом|ячейки\s+с\s+текстом|cells\s+(?:with|equal\s+to)(?:\s+(?:the\s+)?(?:exact\s+)?text)?|komórki\s+z\s+tekstem|текст|text|tekst)\s+/iu;
 const replaceWith = /^\s+(?:на|with|to|na)\s+/iu;
 const allQuoted = /^(?:усі|всі|все|all|wszystkie)\s+(?=[«“„"'])/iu;
 const quoteAtStart = new RegExp('^(?:' + quotedText.source + ')', 'u');
 const outsideQuotes = text => text.replace(quotedText, span => '#'.repeat(span.length));
+
+// The first verb of a generic edit can also occur in quoted text or an example.
+function findEditInstruction(text, verbs) {
+  const unquoted = outsideQuotes(text);
+  const action = verbs.exec(unquoted);
+  if (!action) return null;
+  const prefix = unquoted.slice(0, action.index);
+  if (!isInstruction(prefix) || /(?:^|\s)(?:nie|nicht|لا|wie|wie kann ich|soll ich|kann ich|كيف|هل يمكنني)\s*$/iu.test(prefix)) return null;
+  const discussion = /(?<![\p{L}\p{N}_])(?:поясни|проаналізуй|аналізуй|переклади|опиши|покажи|analy[sz]e|describe|show|translate|explain|wyjaśnij|opisz|pokaż|przeanalizuj|przetłumacz|erkläre|beschreibe|analysiere|übersetze|اشرح|فسّر|حلّل|ترجم)(?![\p{L}\p{N}_])/iu;
+  // An explanation of an imperative is read-only. An explicit second action still counts.
+  const thenEdit = /(?:^|\s)(?:then|and|потім|тоді|і|й|та|następnie|potem|dann|danach|ثم)\s*$/iu;
+  if (/^(?:ändere|bearbeite|trage|schreibe|ändern|tragen|schreiben|setzen)(?:\s|$)/iu.test(action[0])) {
+    const clause=unquoted.slice(action.index+action[0].length).split(/[.;!?\n]/u,1)[0];
+    if (/(?:^|\s)(?:nicht|keine[nmsr]?)(?:\s|$)/iu.test(clause)) return null;
+  }
+  return discussion.test(prefix) && !thenEdit.test(prefix) ? null : action;
+}
 
 // For ordinary cell edits, bind a filename only from a separate, explicit output instruction.
 function requestedCopyName(message) {
@@ -577,4 +594,4 @@ function match(message) {
   return {action,plan:{operation:'append_sheet',sheetName},sourceText,error};
 }
 
-module.exports = {match, requestedCopyName};
+module.exports = {match, requestedCopyName, findEditInstruction};

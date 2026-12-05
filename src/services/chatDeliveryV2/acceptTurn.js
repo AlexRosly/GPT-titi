@@ -14,7 +14,7 @@ const { buildRequestHash, errorFor } = require("./protocol");
 const { reserve } = require("./reservations");
 const { APP_TOKEN_VALUE_USD } = require("../../config/billing");
 
-const protocolError = (code) => Object.assign(new Error(), { protocolError: errorFor(code) });
+const protocolError = (code, message) => Object.assign(new Error(), { protocolError: errorFor(code, message) });
 
 const validateFilesOwnership = async (userId, files = []) => {
   for (const file of files) {
@@ -103,9 +103,15 @@ const acceptTurn = async ({ userId, payload }) => {
         ? await require("../files/messages").resolve(userId, files, session, model) : files;
       const textContext = require("../files/textContext");
       const prior = (await textContext.prior(userId, conversationId, session)).reverse();
-      const xlsxEditPlan = await require('../xlsx/sourceCopy').atAdmission({
+      const sourceCopy = require('../xlsx/sourceCopy');
+      const xlsxEditPlan = await sourceCopy.atAdmission({
         message, attached:canonicalFiles, prior, model, user:userId, session, outputFile, webPlan,
       });
+      if (xlsxEditPlan) {
+        const request = {message, xlsxEditPlan};
+        const reason = require('../xlsx/explicitFormulaEdit').guardReason(request);
+        if (reason) throw protocolError(reason, sourceCopy.unverified(request, reason).assistantText);
+      }
       const textBudget = await textContext.estimate(userId, [...prior, { role: "user", content: message, attachments: canonicalFiles }], model, session);
       const exact = require("../files/exactTranscription");
       const exactBytes = !outputFile && exact.potential([...prior, { role: "user", attachments: canonicalFiles }], model) ? exact.reserveBytes : 0;

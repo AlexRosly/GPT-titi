@@ -25,6 +25,60 @@ test('missing and ambiguous source requests do not select a workbook by guesswor
   assert.equal(chooseSource('Edit my-budget.xlsx', [], history).error, 'XLSX_SOURCE_REQUIRED');
   assert.equal(chooseSource('Edit budget.xlsx', [], [...history,{attachments:[workbook('c','budget.xlsx')]}]).error, 'XLSX_SOURCE_AMBIGUOUS');
 });
+test('explicit formula requests bind the same source, workbook version and output name across languages', () => {
+  const {requests,filename} = require('./multilingualDateCases');
+  const sourceTerms = {
+    uk:['прикріпленій','попередній'], en:['attached','previous'], pl:['załączonym','poprzednim'],
+    de:['angehängten','vorherigen'], ar:['المرفق','السابق'], mixed:['прикріпленій','попередній'],
+  };
+  const output = 'Ergebnis_Łódź_٢.xlsx';
+  const olderOutput = workbook('c',output);
+  const prior = [{attachments:[olderOutput]}, ...history];
+  for (const [language,request] of Object.entries(requests)) {
+    const message = request.replace(filename,output);
+    const previous = message.replace(...sourceTerms[language]);
+    assert.deepEqual(chooseSource(message,[earlier],prior), {sourceFileId:'a',requestedFilename:output}, language);
+    assert.deepEqual(chooseSource(message,[],prior), {error:'XLSX_SOURCE_REQUIRED'}, language);
+    assert.deepEqual(chooseSource(previous,[],prior), {sourceFileId:'b',requestedFilename:output}, language);
+    assert.deepEqual(chooseSource(previous,[earlier],prior), {sourceFileId:'a',requestedFilename:output}, language);
+    assert.deepEqual(chooseSource(message,[earlier,latest],prior), {error:'XLSX_SOURCE_AMBIGUOUS'}, language);
+    assert.deepEqual(chooseSource(previous,[],[{attachments:[earlier,latest]}]), {error:'XLSX_SOURCE_AMBIGUOUS'}, language);
+  }
+});
+test('quoting or asking about a formula edit does not bind a source for a write', () => {
+  const {requests} = require('./multilingualDateCases');
+  for (const [language,lead] of Object.entries({
+    uk:'Поясни цей приклад. ', en:'Explain the following example. ', pl:'Wyjaśnij ten przykład. ',
+    de:'Erkläre dieses Beispiel. ', ar:'اشرح هذا المثال. ', mixed:'Опиши цей приклад. ',
+  })) {
+    assert.equal(chooseSource(lead+requests[language],[earlier],[]), null, language);
+  }
+  for (const message of ['Do not change cell B2 to =SUM(1,2) in the attached workbook.',
+    'On sheet “Data”: explain what =SUM(B2:B3) does.',
+    'На аркуші «Дані»: поясни, як працює =DATE(2024,B2,0).',
+    'Nie zmień B2 na =SUM(1,2) w tym skoroszycie.']) {
+    assert.equal(chooseSource(message,[earlier],[]), null, message);
+  }
+  for (const message of ['If the attached workbook has any negative numeric values in column B, change them to 0.',
+    'Analyze the attached workbook, then change A2 to 4.',
+    'Analyze “change B3 to 10”, then change A2 to 4.']) {
+    assert.deepEqual(chooseSource(message,[earlier],[]), {sourceFileId:'a'}, message);
+  }
+});
+test('a free-form edit binds the workbook before a localized formula can be rewritten by a model', () => {
+  const explicit = require('../../src/services/xlsx/explicitFormulaEdit');
+  const prompt = 'Die angehängte Excel-Datei: Bitte tragen Sie auf dem Blatt „Sheet1“ in B2 die Formel =SUMME(A2; 1,5) ein. Speichern Sie sie als output.xlsx.';
+  const plan = chooseSource(prompt,[earlier],history);
+  assert.deepEqual(plan,{sourceFileId:'a',requestedFilename:'output.xlsx'});
+  assert.equal(explicit.guardReason({message:prompt,xlsxEditPlan:plan}), 'XLSX_FORMULA_LOCALE_UNSUPPORTED');
+  assert.deepEqual(chooseSource(prompt,[],history), {error:'XLSX_SOURCE_REQUIRED'});
+  assert.equal(chooseSource('Wie trage ich in der angehängten Excel-Datei die Formel =SUMME(A2; 1,5) in B2 ein?',[earlier],history), null);
+  assert.equal(chooseSource(prompt.replace('die Formel','keine Formel'),[earlier],history), null);
+  const typo = require('./multilingualDateCases').requests.de.replace('auf dem Blatt','auf dem Blat');
+  const source = chooseSource(typo,[earlier],history);
+  assert.equal(source.sourceFileId,'a');
+  assert.equal(explicit.guardReason({message:typo,xlsxEditPlan:source}), 'XLSX_FORMULA_SCOPE_REQUIRED');
+});
 test('conditional formula edits bind the original workbook and the explicitly named output copy', () => {
   const policy = require('../../src/services/xlsx/policy');
   const artifacts = require('../../src/services/files/artifacts');

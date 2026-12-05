@@ -1,27 +1,51 @@
 // Bind explicit edits of a previous or attached workbook to an immutable source at admission.
 const store = require('../files/store');
 const {safeErrorCode} = require('../files/validation');
+const {languageForTurn, replyLanguage} = require('../documentJobs/responseLanguage');
 const normalize = text => text.normalize('NFC').toLowerCase();
 const isWorkbook = file => file?.storage === 'private' && file.fileId && /\.xlsx$/i.test(file.originalName);
 const word = pattern => new RegExp(`(?<![\\p{L}\\p{N}_])(?:${pattern})(?![\\p{L}\\p{N}_])`, 'u');
 const edit = word('зміни|змініть|заміни|замініть|виправ|виправте|онови|оновіть|відредагуй|измени|измените|замени|замените|исправь|обнови|change|edit|update|replace|correct|set|zmień|popraw|zaktualizuj');
+// A source can be identified even when the proposed formula spelling or layout needs clarification.
+const formulaAction = word('запиши|внеси|впиши|введи|enter|write|put|wpisz|wprowadź|wstaw|ändere|bearbeite|trage|schreibe|(?:ändern|tragen|schreiben|setzen)\\s+sie|عدّل|عدل|غيّر|غير|اكتب|أدخل|ضع');
+const formulaLiteral = /=\s*(?:[\p{L}_][\p{L}\p{N}_.]*\s*\(|[\d$("'\-+]|[a-z]{1,3}\d)/iu;
+const cellAddress = /(?<![\p{L}\p{N}_])\$?[a-z]{1,3}\$?[1-9]\d*(?![\p{L}\p{N}_])/iu;
+const attachedQualifier = word('attached|прикріпленій|załączon(?:ym|ej)|angehängte[nrsm]?|beigefügte[nrsm]?|المرفق');
 const guidance = /(?:поясни,? як |як (?:мені )?(?:змінити|замінити|виправити)|які зміни|про зміни|опиши зміни|покажи зміни|объясни|как (?:мне )?(?:изменить|заменить)|what (?:would|will) change|(?:describe|explain|summari[sz]e) (?:the |every |each )?change|how (?:do|can|would|to) (?:i |you )?(?:change|edit|update)|explain how|jak (?:mogę )?zmienić)/u;
 const create = word('створи|створіть|создай|создайте|create|make|utwórz');
-const workbook = word('книз[іе]|книг[аиуеою]+|таблиц[яіюеыау]+|workbook|spreadsheet|skoroszyt\\p{L}*|excel|xlsx');
+const workbook = word('книз[іе]|книг[аиуеою]+|таблиц[яіюеыау]+|workbook|spreadsheet|skoroszyt\\p{L}*|skoroszycie|arbeitsmappe|المصنف|excel|xlsx');
 const copy = word('копію|копию|copy|kopię');
 const otherFormat = word('pdf|docx|pptx|csv|zip|png|word|powerpoint');
 const original = word('початковій|початкову|оригінальній|першій|исходной|первой|original|initial|first-ever');
-const outputClause = /(?<![\p{L}\p{N}_])(?:поверни|поверніть|збережи|верни|сохрани|return|save|назви|назови|назвою|названием|named|name the copy|zapisz)\s/iu;
+const outputClause = /(?<![\p{L}\p{N}_])(?:поверни|поверніть|збережи|верни|сохрани|return|save|назви|назови|назвою|названием|named|name the copy|zapisz|zwróć|gib|speichere|speichern\s+sie|أعد|احفظ)\s/iu;
+
+function bindOne(candidates, plan, error) {
+  const ids = [...new Set(candidates.map(file => String(file.fileId)))];
+  if (ids.length !== 1) return {error:ids.length ? 'XLSX_SOURCE_AMBIGUOUS' : 'XLSX_SOURCE_REQUIRED'};
+  return error ? {error} : {sourceFileId:ids[0], ...plan};
+}
 
 function chooseSource(message, attached, prior) {
   if (typeof message !== 'string') return null;
   const text = normalize(message);
   const sheetRequest = require('./sheetRequest');
+  const formulaRequest = require('./formulaRequest');
+  const scope = formulaRequest.envelope(message);
+  const groups = [attached, ...prior.slice().reverse().map(m => m.attachments || [])];
+  if (scope && scope.body.includes('=') &&
+      (scope.target || formulaRequest.instruction(formulaRequest.clauses(scope.body)[0] || '')?.op)) {
+    // The scoped header names a worksheet. Sheet titles, formula literals and the output name
+    // are not input filenames. A freshly attached copy takes priority on a follow-up turn.
+    const group = scope.sourceKind === 'attached' ? attached : groups.find(items => items.some(isWorkbook));
+    return bindOne((group || []).filter(isWorkbook), scope.filename && {requestedFilename:scope.filename});
+  }
   const structure = sheetRequest.match(message);
   if (structure?.ignored) return null;
   const context = structure ? normalize(structure.sourceText) : text;
   if (guidance.test(context) || otherFormat.test(context)) return null;
-  const action = structure?.action || text.match(edit);
+  const hasFormula = !structure && formulaLiteral.test(text) && cellAddress.test(text);
+  const action = structure?.action || sheetRequest.findEditInstruction(text,edit) ||
+    (hasFormula && sheetRequest.findEditInstruction(text,formulaAction));
   if (!action) return null;
   const creating = text.match(create);
   const boundSheetCommand = ['find_replace','sort_range','filter_range'].includes(structure?.plan.operation) && !structure.error;
@@ -29,7 +53,6 @@ function chooseSource(message, attached, prior) {
     const initial = text.slice(creating.index, action.index);
     if (workbook.test(initial) && !copy.test(initial)) return null;
   }
-  const groups = [attached, ...prior.slice().reverse().map(m => m.attachments || [])];
   const latestAttachments = groups.find(group => group.length) || [];
   // An output basename after “save as” or “поверни” does not identify the input.
   const rest = text.slice(action.index + action[0].length);
@@ -54,22 +77,17 @@ function chooseSource(message, attached, prior) {
   if (mentionsFilename) {
     candidates = named(attached.filter(isWorkbook));
     if (!candidates.length) candidates = named(groups.flat().filter(isWorkbook));
+  } else if (hasFormula && attachedQualifier.test(sourceText)) {
+    candidates = attached.filter(isWorkbook);
   } else if (!attached.some(isWorkbook) && original.test(sourceText)) {
     candidates = groups.flat().filter(isWorkbook);
   } else {
     const group = groups.find(items => items.some(isWorkbook));
     candidates = group?.filter(isWorkbook) || [];
   }
-  const ids = [...new Set(candidates.map(f => String(f.fileId)))];
-  if (ids.length === 1) {
-    if (structure?.error) return {error:structure.error};
-    if (!structure) {
-      const requestedFilename = sheetRequest.requestedCopyName(message);
-      if (requestedFilename) return {sourceFileId:ids[0], requestedFilename};
-    }
-    return {sourceFileId:ids[0],...structure?.plan};
-  }
-  return {error:ids.length ? 'XLSX_SOURCE_AMBIGUOUS' : 'XLSX_SOURCE_REQUIRED'};
+  const requestedFilename = !structure && (sheetRequest.requestedCopyName(message) ||
+    (hasFormula && formulaRequest.requestedOutput(message)?.filename));
+  return bindOne(candidates, requestedFilename ? {requestedFilename} : structure?.plan, structure?.error);
 }
 
 async function atAdmission({message, attached, prior, model, user, session, outputFile, webPlan}) {
@@ -81,7 +99,9 @@ async function atAdmission({message, attached, prior, model, user, session, outp
   if (!error) {
     try {
       const file = await store.owned(user, source.sourceFileId, {session});
-      return {...source, sourceChecksum:file.checksum};
+      const plan = {...source, sourceChecksum:file.checksum};
+      if (!source.operation) plan.responseLanguage = replyLanguage(message, prior);
+      return plan;
     } catch (e) {
       if (e.fileError !== 'FILE_NOT_FOUND') throw e;
       error = 'XLSX_SOURCE_REQUIRED';
@@ -212,7 +232,8 @@ function unverified(turn, rawReason) {
     : turn.xlsxEditPlan?.operation === 'append_sheet'
     ? structureMessages[reason] || 'Редактор не підтвердив додавання порожнього аркуша. Копію не видано.' :
     editMessages[reason] || `Редактор не підтвердив збереження оновленої книги (${reason}).`;
-  return {assistantText:text, computation:{kind:'document', status:'partial', reason, files:[], runs:state.runs, executionMs:state.executionMs}};
+  const clarification = require('../documentJobs/formulaFeedback').clarification(reason, languageForTurn(turn));
+  return {assistantText:clarification || text, computation:{kind:'document', status:'partial', reason, files:[], runs:state.runs, executionMs:state.executionMs}};
 }
 
 function matchesStructure(plan, report) {
@@ -328,7 +349,7 @@ function publication(turn) {
   }
   if (!matchesStructure(turn.xlsxEditPlan,report)) return unverified(turn);
   const adapter = require('./policy').structureFor(turn.xlsxEditPlan)?.adapter || 'xlsx-v1';
-  return {assistantText:require('../documentJobs/adapters').get(adapter).summary(report),
+  return {assistantText:require('../documentJobs/adapters').get(adapter).summary(report, languageForTurn(turn)),
     computation:{...result, files:state.files}};
 }
 

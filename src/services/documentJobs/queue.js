@@ -105,7 +105,7 @@ async function publish(job,token,keys,output,errorCode=null){
     source:'generated',retention:'temporary',resultKey:`${job.turnId}:${job.attempt}:compute:document-job`,documentEdit:{sourceFileId:String(job.sourceFile),...output.report},session});
    state.files=[...keep,{fileId:String(resultFile._id),name:resultFile.originalName,size:resultFile.size}];
    state.documentJob.report=output.report;
-   data={assistantText:format.summary(output.report),
+   data={assistantText:format.summary(output.report, require('./responseLanguage').languageForTurn(current)),
     usage:state.usage,computation:{kind:'document',status:'completed',files:state.files,runs:state.runs,executionMs:state.executionMs}};
   }
   const r=await ChatTurn.updateOne(turnGuard(job),{$set:{computeState:state,providerResult:data,leaseToken:null,leaseUntil:new Date(0)}},{session});if(!r.matchedCount)throw leaseError();

@@ -166,15 +166,13 @@ function build(book, originalSheet, selection, operations, expectedChanges) {
     if (item.dependents) for (const next of item.dependents) affected.add(next);
   }
 
-  const calculation = book.parts.get('xl/workbook.xml').toString('utf8').match(/<calcPr\b[^>]*>/)?.[0] || '';
-  const precisionAsDisplayed = /\bfullPrecision=["'](?:0|false)["']/.test(calculation);
   references = 0;
   function calculate(item,depth) {
     if (item.problem) throw fail(item.problem);
     if (item.result !== undefined) return item.result;
     if (item.busy) throw fail('XLSX_FORMULA_CYCLE');
     if (depth > 256) throw fail('XLSX_FORMULA_LIMIT');
-    if (precisionAsDisplayed) throw fail('XLSX_FORMULA_PRECISION_AS_DISPLAYED');
+    if (book.precisionAsDisplayed) throw fail('XLSX_FORMULA_PRECISION_AS_DISPLAYED');
     item.busy = true;
     try {
       const read = ref => {
@@ -187,6 +185,7 @@ function build(book, originalSheet, selection, operations, expectedChanges) {
       read.validateSheet = name => {
         if (!sheets.has(name.toUpperCase())) throw fail('XLSX_FORMULA_SHEET_NOT_FOUND');
       };
+      read.date1904 = book.date1904;
       item.result = formula.scalar(formula.evaluate(item.parsed.tree,read));
       return item.result;
     } catch (error) {

@@ -102,3 +102,16 @@ test('binds the Ukrainian INDEX/MATCH acceptance prompt to five formulas and one
   const verified = selection({range:range('L2:N3'),requestedBlanksVerified:true});
   assert.equal(explicit.nextTool({...request,computeState:{xlsxSelections:{id:verified}}}),'edit_xlsx');
 });
+
+test('the Ukrainian dates prompt binds four formulas to two rows and shifts their relative inputs', () => {
+  const body = 'У O2 запиши =DATE(2024,B2,0), у P2 запиши =YEAR(O2), у Q2 запиши =MONTH(O2), у R2 запиши =DAY(O2). ' +
+    'У рядку 3 змісти відносні посилання на один рядок вниз';
+  const request = turn(body, 'O2:R3');
+  const plan = explicit.intent(request);
+  assert.deepEqual(plan.operations.map(({range,formula}) => [range,formula]), [
+    ['O2:O3','=DATE(2024,B2,0)'], ['P2:P3','=YEAR(O2)'], ['Q2:Q3','=MONTH(O2)'], ['R2:R3','=DAY(O2)'],
+  ]);
+  assert.equal(explicit.nextTool(request), 'inspect_xlsx');
+  const verified = selection({range:range('O2:R3')});
+  assert.equal(explicit.nextTool({...request,computeState:{xlsxSelections:{id:verified}}}), 'edit_xlsx');
+});

@@ -176,3 +176,21 @@ test('binds sheet names, scope and the user filename in a new chat and in histor
     assert.ok(chooseSource(message,[file],[])?.error);
   assert.equal(chooseSource('Explain how to copy range A1:B2 to B3 on sheet Source.',[file],[]),null);
 });
+
+test('a cross-sheet copy of date parts uses the 1904 epoch and translates its formatted date source', async () => {
+  const book = await workbook((source, target, wb) => {
+    wb.properties.date1904 = true;
+    source.getCell('A1').value = 59;
+    source.getCell('A1').numFmt = 'yyyy-mm-dd';
+    source.getCell('B1').value = {formula:'DAY(A1)',result:29};
+    source.getCell('C1').value = {formula:'YEAR(A1)',result:1904};
+  });
+  const {wb, saved} = await paste(book, 'A1:C1', 'B3');
+  assert.equal(wb.properties.date1904, true);
+  const target = wb.getWorksheet('Target');
+  assert.equal(target.getCell('B3').numFmt, 'yyyy-mm-dd');
+  assert.equal(target.getCell('C3').formula, 'DAY(B3)');
+  assert.equal(target.getCell('D3').formula, 'YEAR(B3)');
+  const {items} = engine.inspect(saved,{sheet:'Target',range:'B3:D3',where:null,offset:0});
+  assert.deepEqual(items[0].cells.map(cell => cell.value), [59,29,1904]);
+});

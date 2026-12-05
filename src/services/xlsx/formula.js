@@ -1,6 +1,7 @@
 // Numeric Excel subset. Parsed references drive both fill translation and calculation.
 const {fail} = require('../files/validation');
 const {column} = require('./policy');
+const dateFormula = require('./dateFormula');
 
 const invalid = () => { throw fail('XLSX_FORMULA_UNSUPPORTED'); };
 const numeric = n => {
@@ -18,7 +19,7 @@ const referenceError = /^(?:(?:'(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?#REF!/i
 // though this numeric evaluator cannot produce their results.
 const staticFunctions = new Set(['ABS','AVERAGE','MIN','MAX','COUNT','COUNTA','PRODUCT','COUNTIF']);
 const lookupFunctions = new Set(['VLOOKUP','XLOOKUP','MATCH']);
-const computedFunctions = new Set(['SUM','ROUND','SUMPRODUCT','IF','IFERROR','SUMIFS','COUNTIFS','INDEX',...lookupFunctions]);
+const computedFunctions = new Set(['SUM','ROUND','SUMPRODUCT','IF','IFERROR','SUMIFS','COUNTIFS','INDEX',...lookupFunctions,...dateFormula.arities.keys()]);
 const comparisons = ['<>','<=','>=','=','<','>'];
 const maxReferences = 1000000;
 // A calculation error may include the address of the referenced formula that raised it.
@@ -178,7 +179,8 @@ function parse(input, dc = 0, dr = 0, dependenciesOnly = false, visitReference, 
         while (take(',')) args.push(functionArgument(name,args.length));
         if ((criteriaFunctions.has(name) && !validCriteriaArgs(name,args)) ||
             (lookupFunctions.has(name) && !validLookupArgs(name,args)) ||
-            (name === 'INDEX' && !validIndexArgs(args))) {
+            (name === 'INDEX' && !validIndexArgs(args)) ||
+            (dateFormula.arities.has(name) && (args.length !== dateFormula.arities.get(name) || !args.every(scalarShape)))) {
           if (!dependenciesOnly) invalid();
           calculable = false;
         }
@@ -480,6 +482,7 @@ function evaluate(tree, read, vectorRound = false) {
       if (tree.name === 'INDEX') return evaluateIndex(tree,read);
       if (lookupFunctions.has(tree.name)) return evaluateLookup(tree,read);
       const values = tree.args.map(arg => evaluate(arg,read,tree.name === 'SUMPRODUCT'));
+      if (dateFormula.arities.has(tree.name)) return dateFormula.evaluate(tree.name,values.map(scalar),read?.date1904);
       if (tree.name === 'ROUND') {
         const [value, places] = values;
         const round = n => rounded(scalar(n),scalar(places));
@@ -508,7 +511,7 @@ function atCell(sheet, address, operation) {
 
 // A new workbook and an edit use different sources for input cells. Both walk
 // the same numeric dependency graph and calculate each formula only once.
-function workbookCalculator(readReference, allowRefError = false, validateSheet) {
+function workbookCalculator(readReference, allowRefError = false, validateSheet, date1904 = false) {
   const active = new Set();
   let visits = 0;
   return function calculate(item) {
@@ -523,6 +526,7 @@ function workbookCalculator(readReference, allowRefError = false, validateSheet)
           return readReference(item, ref, calculate);
         };
         read.validateSheet = validateSheet;
+        read.date1904 = date1904;
         item.result = scalar(evaluate(item.formula.tree,read));
         return item.result;
       } catch (error) {

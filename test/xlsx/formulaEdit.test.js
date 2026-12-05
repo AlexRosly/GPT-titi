@@ -1,6 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const ExcelJS = require('exceljs');
+const JSZip = require('jszip');
 const engine = require('../../src/services/xlsx/engine');
 const formula = require('../../src/services/xlsx/formula');
 const policy = require('../../src/services/xlsx/policy');
@@ -205,4 +206,32 @@ test('a range beyond the evaluation budget can coexist with a verified result an
   const {book,report}=await edit(original,'A1',[setNumber('A',5)]);
   assert.deepEqual(cached(book,'Input Data','C1:E1'),[null,15,7]);
   assert.equal(report.valueRecalculation.unverifiedSample[0].reason,'XLSX_FORMULA_LIMIT');
+});
+
+test('edits and fills date formulas in a 1904 workbook, then updates cross-sheet dependents on a value edit', async () => {
+  const wb = new ExcelJS.Workbook();
+  wb.properties.date1904 = true;
+  const data = wb.addWorksheet('Input Data');
+  data.addRows([[2024, 2, 29], [2023, 2, 29]]);
+  for (const address of ['D1', 'D2']) data.getCell(address).numFmt = 'yyyy-mm-dd';
+  const summary = wb.addWorksheet('Result');
+  summary.getCell('A1').value = {formula:"YEAR('Input Data'!D1)",result:0};
+  summary.getCell('B1').value = {formula:"DAY('Input Data'!D1)",result:0};
+  // Both XML Schema boolean spellings occur in third-party workbooks.
+  const zip = await JSZip.loadAsync(await wb.xlsx.writeBuffer());
+  const workbookXml = await zip.file('xl/workbook.xml').async('string');
+  assert.match(workbookXml, /date1904="1"/);
+  zip.file('xl/workbook.xml', workbookXml.replace('date1904="1"', 'date1904="true"'));
+  const original = engine.load(await zip.generateAsync({type:'nodebuffer'}));
+  const filled = await edit(original,'D1:E2',[
+    op('D1:D2', 'DATE(A1,B1,C1)'), op('E1:E2', 'MONTH(D1)'),
+  ]);
+  const dates = rows(filled.book,'Input Data','D1:E2');
+  assert.deepEqual(dates.map(c => c.value), [43889, 2, 43524, 3]);
+  assert.equal(dates[2].definition.expression, 'DATE(A2,B2,C2)');
+  assert.equal(dates[2].numberFormat, 'yyyy-mm-dd');
+  assert.deepEqual(rows(filled.book,'Result','A1:B1').map(c => c.value), [2024, 29]);
+  const changed = await edit(filled.book,'C1',[{type:'set_value',column:'C',value:30,expected:null}]);
+  assert.deepEqual(rows(changed.book,'Input Data','D1:E2').map(c => c.value), [43890, 3, 43524, 3]);
+  assert.deepEqual(rows(changed.book,'Result','A1:B1').map(c => c.value), [2024, 1]);
 });

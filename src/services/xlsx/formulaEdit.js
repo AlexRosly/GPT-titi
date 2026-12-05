@@ -93,8 +93,7 @@ function restore(request,rows,chunk) {
 }
 function build(book, requested, selection, {allowRefError=false}={}) {
   const engine = require('./engine');
-  const calculation = book.parts.get('xl/workbook.xml').toString('utf8').match(/<calcPr\b[^>]*>/)?.[0] || '';
-  if (/\bfullPrecision=["'](?:0|false)["']/.test(calculation)) throw fail('XLSX_FORMULA_PRECISION_AS_DISPLAYED');
+  if (book.precisionAsDisplayed) throw fail('XLSX_FORMULA_PRECISION_AS_DISPLAYED');
   const sheets = new Map(), allFormulas = [];
   let scanned = 0;
   for (const info of book.sheets) {
@@ -160,7 +159,7 @@ function build(book, requested, selection, {allowRefError=false}={}) {
     return result;
   },allowRefError,name => {
     if (!sheets.has(name.toUpperCase())) throw fail('XLSX_FORMULA_SHEET_NOT_FOUND');
-  });
+  },book.date1904);
   let verifiedCount = 0;
   for (const item of allFormulas) {
     calculate(item);

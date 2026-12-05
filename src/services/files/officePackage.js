@@ -19,7 +19,7 @@ function xml(bytes, handlers = {}, maxNodes = 100000) {
   const parser = sax.parser(true, { xmlns: true }); let depth = 0, nodes = 0;
   parser.onerror = invalid;
   parser.ondoctype = () => { throw fail('OFFICE_DOCUMENT_UNSUPPORTED'); };
-  parser.onopentag = node => { if (++depth > 64 || ++nodes > maxNodes) limit(); handlers.open?.(node); };
+  parser.onopentag = node => { if (++depth > 64 || ++nodes > maxNodes) limit(); handlers.open?.(node, depth); };
   parser.onclosetag = () => { handlers.close?.(); depth--; };
   parser.ontext = value => handlers.text?.(value);
   parser.oncdata = value => handlers.text?.(value);

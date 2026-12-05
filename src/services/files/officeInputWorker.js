@@ -35,10 +35,14 @@ function extract(buffer,ext){
   } else {
     append('[XLSX data extraction: sheet names, cell addresses and stored values. Formulas are NOT evaluated; cached results may be stale or absent. Numeric values are raw, without display formatting; date/time cells may contain Excel serial numbers. Images, charts and formatting are not read. Hidden sheets/rows/cells are included.]\n');
     const rels = relationships(parts.get('xl/_rels/workbook.xml.rels'), 'xl');
-    const sheets = []; let date1904 = false;
-    xml(parts.get(expected), { open(node) {
+    const sheets = []; let date1904;
+    xml(parts.get(expected), { open(node, depth) {
       if (node.uri !== S) return;
-      if (node.local === 'workbookPr') date1904 = ['1', 'true'].includes(attr(node, 'date1904'));
+      if (depth === 2 && node.local === 'workbookPr') {
+        const flag = attr(node, 'date1904')?.trim();
+        if (date1904 !== undefined || (flag !== undefined && !['0','false','1','true'].includes(flag))) invalid();
+        date1904 = flag === '1' || flag === 'true';
+      }
       if (node.local === 'sheet') {
         const rel = rels.get(attr(node, 'id', R)), name = attr(node, 'name');
         if (!name || !rel || rel.type !== R + '/worksheet' || rel.external || !/^xl\/worksheets\/[^/]+\.xml$/.test(rel.target)) invalid();

@@ -117,3 +117,48 @@ test('a changed cache in the serialized workbook prevents publication', async t 
   await assert.rejects(require('../../src/services/xlsx/generate')(creationManifest(),8*1024**2),
     {fileError:'XLSX_VERIFICATION_FAILED (Підсумок!B2)'});
 });
+
+test('new workbooks keep numeric date caches, ISO display format and the selected date system', async () => {
+  for (const [date1904, serial] of [[false,45351],[true,43889]]) {
+    const numberFormat = 'yyyy-mm-dd';
+    const source = {sheets:[{name:'Dates',rows:[[
+      {type:'formula',formula:'DATE(2024,2,29)',numberFormat},
+      {type:'number',value:serial,numberFormat},
+      f('YEAR(A1)'), f('MONTH(B1)'), f('DAY(A1)'), f('DATE(2024,3,1)-B1'),
+    ], [
+      {type:'number',value:serial + 0.123456789,numberFormat},
+      {type:'formula',formula:'A2',numberFormat}, f('DAY(B2)'),
+    ]]}]};
+    if (date1904) source.date1904 = true;
+    const generated = await render(source);
+    const expected = [serial,serial,2024,2,29,1];
+    assert.deepEqual(generated.generatedPreview.sheets[0].rows, [
+      expected, [serial + 0.123456789,serial + 0.123456789,29],
+    ]);
+    const saved = engine.load(generated.buffer);
+    const {items} = engine.inspect(saved, {sheet:'Dates',range:'A1:F1',where:null,offset:0});
+    assert.deepEqual(items[0].cells.map(cell => cell.value), expected);
+    assert.deepEqual(items[0].cells.slice(0,2).map(cell => cell.numberFormat), [numberFormat,numberFormat]);
+    const reopened = await read(generated.buffer);
+    assert.equal(Boolean(reopened.properties.date1904), date1904);
+  }
+  assert.throws(() => office.validate('xlsx',JSON.stringify({
+    date1904:'false', sheets:[{name:'Dates',rows:[[1]]}],
+  })), /INVALID_DOCUMENT_CONTENT/);
+});
+
+test('a changed date system in the saved workbook prevents publication even when formula caches match', async t => {
+  const codec = Object.getPrototypeOf(new ExcelJS.Workbook().xlsx);
+  const write = codec.writeBuffer;
+  t.mock.method(codec, 'writeBuffer', async function (...args) {
+    const zip = await JSZip.loadAsync(await write.apply(this,args));
+    const path = 'xl/workbook.xml';
+    const xml = await zip.file(path).async('string');
+    assert.match(xml, /date1904="1"/);
+    zip.file(path,xml.replace('date1904="1"','date1904="0"'));
+    return zip.generateAsync({type:'nodebuffer'});
+  });
+  const manifest = {date1904:true,sheets:[{name:'Dates',rows:[[f('DATE(2024,2,29)')]]}]};
+  const generate = require('../../src/services/xlsx/generate');
+  await assert.rejects(generate(manifest,8*1024**2), /XLSX_VERIFICATION_FAILED/);
+});

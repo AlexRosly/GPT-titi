@@ -21,6 +21,13 @@ function parse(xml,callbacks={}){
  try{p.write(xml).close();}catch(e){if(e.fileError)throw e;bad();}
 }
 function xmlOf(parts,name){const b=parts.get(name);if(!b)bad();try{return new TextDecoder('utf-8',{fatal:true}).decode(b);}catch{bad();}}
+function booleanProperty(node,name,fallback) {
+ const value=attr(node,name)?.trim();
+ if(value===undefined)return fallback;
+ if(value==='1'||value==='true')return true;
+ if(value==='0'||value==='false')return false;
+ bad();
+}
 function load(buffer){
  if(!Buffer.isBuffer(buffer)||!buffer.length||buffer.length>L.inputBytes)throw fail('XLSX_FILE_LIMIT');
  const parts=require('../files/officeInputZip')(buffer,{all:true,maxExpanded:L.expandedBytes,maxPart:L.partBytes,maxEntries:L.entries});
@@ -42,7 +49,17 @@ function load(buffer){
    }
   }});
  }
- const sheets=[];parse(xmlOf(parts,'xl/workbook.xml'),{open:n=>{if(n.local==='sheet'&&n.uri===NS){
+ let date1904,fullPrecision;
+ const sheets=[];parse(xmlOf(parts,'xl/workbook.xml'),{open:(n,start,end,depth)=>{
+  if(depth===2&&n.uri===NS&&n.local==='workbookPr'){
+   if(date1904!==undefined)bad();
+   date1904=booleanProperty(n,'date1904',false);
+  }
+  if(depth===2&&n.uri===NS&&n.local==='calcPr'){
+   if(fullPrecision!==undefined)bad();
+   fullPrecision=booleanProperty(n,'fullPrecision',true);
+  }
+  if(n.local==='sheet'&&n.uri===NS){
   const name=attr(n,'name'),id=Object.values(n.attributes).find(a=>a.local==='id'&&a.uri==='http://schemas.openxmlformats.org/officeDocument/2006/relationships')?.value;
   const rel=rels.get(id);if(!name||sheets.some(s=>s.name===name)||!rel?.type.endsWith('/worksheet')||!parts.has(rel.path))throw fail('XLSX_UNSUPPORTED');
   sheets.push({name,path:rel.path});
@@ -54,7 +71,7 @@ function load(buffer){
   open:n=>{if(n.uri!==NS)return;if(n.local==='si'){inside=true;text='';}if(n.local==='rPh')phonetic++;if(n.local==='t'&&inside&&!phonetic)capture=true;},
   text:t=>{if(capture)text+=t;},close:n=>{const local=n.split(':').at(-1);if(local==='t')capture=false;if(local==='rPh')phonetic--;if(local==='si'){if(text.length>32767)throw fail('XLSX_RESOURCE_LIMIT');strings.push(decode(text));inside=false;}}
  });}
- return {parts,sheets,strings,styles,rowNamespaces:[...namespaces].map(([p,u])=>`xmlns:${p}="${escape(u)}"`).join(" "),checksum:hash(buffer)};
+ return {parts,sheets,strings,styles,date1904:date1904??false,precisionAsDisplayed:fullPrecision===false,rowNamespaces:[...namespaces].map(([p,u])=>`xmlns:${p}="${escape(u)}"`).join(" "),checksum:hash(buffer)};
 }
 function sheetData(book,name,{indexFormulas=false,readShared=false}={}){
  const sheet=book.sheets.find(s=>s.name===name);if(!sheet)throw fail('XLSX_SHEET_NOT_FOUND');
@@ -183,7 +200,7 @@ function inspect(book,args){
    }
    return result;
   });
-  return {checksum:book.checksum,sheets,fullTextProvided:false};
+  return {checksum:book.checksum,dateSystem:book.date1904?'1904':'1900',sheets,fullTextProvided:false};
  }
  const sheet=sheetData(book,args.sheet,{readShared:true}),sel=selection(book,sheet,args),items=[],stats=new Map();let matched=0,shownBytes=0,nextOffset=null,scanned=0;
  const valueScope={explicitRange:args.range!=null,matchedFilterHeader:null};
@@ -218,7 +235,7 @@ function inspect(book,args){
  // Very wide rows cannot be paged by row offset. Require a narrower range explicitly.
  if(nextOffset!==null&&!items.length)throw fail('XLSX_PREVIEW_TOO_WIDE');
  if(stats.size>128)throw fail('XLSX_PREVIEW_TOO_WIDE');
- return {checksum:book.checksum,...blankScope,selection:{...sel,matchingRows:matched,valueScope},coverage:{scannedRows:scanned,matchingRows:matched,displayedRows:items.length,allMatchingRowsAggregated:true,formulaValues:'cached-not-recalculated'},items,nextOffset,
+ return {checksum:book.checksum,dateSystem:book.date1904?'1904':'1900',...blankScope,selection:{...sel,matchingRows:matched,valueScope},coverage:{scannedRows:scanned,matchingRows:matched,displayedRows:items.length,allMatchingRowsAggregated:true,formulaValues:'cached-not-recalculated'},items,nextOffset,
   statistics:[...stats.values()].map(s=>s.missingFormulaResults?{...s,sum:null,min:null,max:null}:{...s,sum:Number.isFinite(s.sum)?s.sum:null})};
 }
 const escape=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/\r/g,'&#13;');
@@ -335,12 +352,7 @@ async function assemble(book,args,saved,records){
   if(request)removeCalcChain(parts);
  }
  // A native editor should also recalculate after future input changes.
- let workbook=xmlOf(parts,'xl/workbook.xml');
- if(!/<workbook\b/.test(workbook))throw fail('XLSX_UNSUPPORTED');
- const calc='<calcPr calcId="0" fullCalcOnLoad="1" forceFullCalc="1"/>';
- if(/<calcPr\b/.test(workbook))workbook=workbook.replace(/<calcPr\b[^>]*>/,tag=>tag.replace(/\s+(?:calcId|fullCalcOnLoad|forceFullCalc)\s*=\s*(?:"[^"]*"|'[^']*')/g,'').replace(/(\/?)>$/,' calcId="0" fullCalcOnLoad="1" forceFullCalc="1"$1>'));
- else {const later=/<(?:oleSize|customWorkbookViews|pivotCaches|smartTagPr|smartTagTypes|webPublishing|fileRecoveryPr|webPublishObjects|extLst)\b/.exec(workbook);const at=later?.index??workbook.lastIndexOf('</workbook>');if(at<0)throw fail('XLSX_UNSUPPORTED');workbook=workbook.slice(0,at)+calc+workbook.slice(at);}
- parts.set('xl/workbook.xml',Buffer.from(workbook));
+ markForRecalculation(parts);
  const {buffer,verified}=await writeVerified(parts);
  if(calculationPlan)formulaEdit.verify(verified,calculationPlan);
  const verifiedValues=valuePlan?.report.verifiedCount||0;
@@ -349,6 +361,26 @@ async function assemble(book,args,saved,records){
   ...(formulaPlan?{formulaTargets:formulaPlan.targetCount,verifiedFormulas:formulaPlan.verifiedCount}:
      {verifiedFormulas:verifiedValues,valueRecalculation:valuePlan?.report||{verifiedCount:0,verifiedSample:[],unverifiedCount:0,unverifiedSample:[],clearedRangeCells:0}}),
   recalculateOnOpen:true,structuralChecksPassed:true}};
+}
+function markForRecalculation(parts) {
+ const {metadata,children,childTag,attribute,change}=require('./structureXml');
+ const path='xl/workbook.xml', xml=xmlOf(parts,path), wb=metadata(xml,NS,'workbook');
+ const calc=children(wb,NS,'calcPr')[0], patches=[];
+ const flags={calcId:'0',fullCalcOnLoad:'1',forceFullCalc:'1'};
+ let added='';
+ for(const [name,value] of Object.entries(flags)){
+  if(!calc || attr(calc,name)===undefined)added+=' '+name+'="'+value+'"';
+  else if(attr(calc,name)!==value)patches.push(attribute(xml,calc.start,calc.openEnd,name,value));
+ }
+ if(!calc){
+  const later=new Set(['oleSize','customWorkbookViews','pivotCaches','smartTagPr','smartTagTypes','webPublishing','fileRecoveryPr','webPublishObjects','extLst']);
+  const at=wb.children.find(n=>n.uri===NS&&later.has(n.local))?.start??wb.closeStart;
+  patches.push({start:at,end:at,value:'<'+childTag(wb,'calcPr')+added+'/>'});
+ }else if(added){
+  const at=calc.openEnd-(xml[calc.openEnd-2]==='/'?2:1);
+  patches.push({start:at,end:at,value:added});
+ }
+ parts.set(path,change(xml,patches));
 }
 async function writeVerified(parts){
  const zip=new(require('jszip'))();for(const [name,b]of parts)zip.file(name,b,{createFolders:false});

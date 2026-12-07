@@ -13,7 +13,7 @@ const crc32 = bytes => {
   return (crc ^ 0xffffffff) >>> 0;
 };
 // Strict classic ZIP reader: no filesystem extraction, ZIP64, spanning or encryption.
-module.exports = function readZip(buffer, { all = false, maxExpanded = MAX_EXPANDED, maxPart = 8 * 1024 * 1024, maxEntries = 1000 } = {}) {
+function readDirectory(buffer, { maxExpanded = MAX_EXPANDED, maxPart = 8 * 1024 * 1024, maxEntries = 1000, plainHeaders = false } = {}) {
   let end = -1;
   for (let i = buffer.length - 22; i >= Math.max(0, buffer.length - 65557); i--) {
     if (buffer.readUInt32LE(i) === 0x06054b50 && i + 22 + buffer.readUInt16LE(i + 20) === buffer.length) { end = i; break; }
@@ -21,6 +21,7 @@ module.exports = function readZip(buffer, { all = false, maxExpanded = MAX_EXPAN
   if (end < 0 || buffer.readUInt16LE(end + 4) || buffer.readUInt16LE(end + 6)) bad();
   const count = buffer.readUInt16LE(end + 10), size = buffer.readUInt32LE(end + 12), start = buffer.readUInt32LE(end + 16);
   if (!count || count > maxEntries) limit();
+  if (plainHeaders && end + 22 !== buffer.length) bad();
   if (buffer.readUInt16LE(end + 8) !== count || start + size !== end) bad();
   const entries = new Map(), ranges = []; let cursor = start, expanded = 0;
   for (let i = 0; i < count; i++) {
@@ -38,25 +39,40 @@ module.exports = function readZip(buffer, { all = false, maxExpanded = MAX_EXPAN
     if (expanded > maxExpanded || length > maxPart) limit();
     if (buffer.readUInt32LE(offset) !== 0x04034b50 || buffer.readUInt16LE(offset + 6) !== flags || buffer.readUInt16LE(offset + 8) !== method) bad();
     const localName = buffer.readUInt16LE(offset + 26), localExtra = buffer.readUInt16LE(offset + 28);
+    if (plainHeaders && (flags & 8 || extra || localExtra || comment)) bad();
     const data = offset + 30 + localName + localExtra;
     if (data + compressed > start || !buffer.subarray(offset + 30, offset + 30 + localName).equals(nameBytes)) bad();
     if (!(flags & 8) && (buffer.readUInt32LE(offset + 14) !== crc || buffer.readUInt32LE(offset + 18) !== compressed || buffer.readUInt32LE(offset + 22) !== length)) bad();
     ranges.push([offset, data + compressed]);
-    entries.set(name, { data, compressed, length, method, crc });
+    entries.set(name, { data, compressed, length, method, crc, local: offset, central: cursor });
     cursor += 46 + nameLength + extra + comment;
   }
   if (cursor !== end) bad();
   ranges.sort((a, b) => a[0] - b[0]);
   if (ranges.some((range, i) => i && range[0] < ranges[i - 1][1])) bad();
+  if (plainHeaders && (ranges[0][0] !== 0 || ranges[ranges.length - 1][1] !== start ||
+      ranges.some(([offset], i) => i && offset !== ranges[i - 1][1]))) bad();
+  return entries;
+}
+
+function readMember(buffer, entry) {
+  const raw = buffer.subarray(entry.data, entry.data + entry.compressed);
+  const bytes = entry.method === 8 ? inflateRawSync(raw, { maxOutputLength: Math.max(1, entry.length) }) : raw;
+  if (bytes.length !== entry.length || crc32(bytes) !== entry.crc) bad();
+  return bytes;
+}
+
+function readZip(buffer, options = {}) {
+  const entries = readDirectory(buffer, options);
   const output = new Map();
   for (const [name, e] of entries) {
-    const raw = buffer.subarray(e.data, e.data + e.compressed);
-    const bytes = e.method === 8 ? inflateRawSync(raw, { maxOutputLength: Math.max(1, e.length) }) : raw;
-    if (bytes.length !== e.length || crc32(bytes) !== e.crc) bad();
+    const bytes = readMember(buffer, e);
     // Validate every entry's bytes, but retain only XML parts used below.
-    if (all || name.endsWith('.xml') || name.endsWith('.rels')) output.set(name, bytes);
+    if (options.all || name.endsWith('.xml') || name.endsWith('.rels')) output.set(name, bytes);
     if (/vbaProject|\/embeddings\/|\/activeX\/|\/externalLinks\//i.test(name)) throw fail('OFFICE_DOCUMENT_UNSUPPORTED');
   }
   if (!output.has('[Content_Types].xml') || !output.has('_rels/.rels')) bad();
   return output;
-};
+}
+
+module.exports = Object.assign(readZip, {readDirectory, readMember});

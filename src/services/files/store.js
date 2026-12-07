@@ -6,6 +6,9 @@ const Quota = require('../../models/fileQuota');
 const Chunk = require('../../models/fileChunk');
 const Stage = require('../../models/fileUploadStage');
 const config = require('./config');
+const { storageIdOf, groupMembers, lockOwner, readPayload } = require('./sharedContent');
+const { inspectGeneratedXlsx } = require('./xlsxStorageIdentity');
+const { rehomePayload } = require('./rehomePayload');
 const { fail } = require('./validation');
 const CHUNK_BYTES = 256 * 1024;
 const idOK = (id) => typeof id === 'string' && /^[a-f\d]{24}$/i.test(id);
@@ -19,29 +22,58 @@ const dto = (f) => {
     downloadUrl: available ? `/gpt-titi/api/files/${f._id}/download` : null,
     previewUrl: available ? `/gpt-titi/api/files/${f._id}/preview` : null };
 };
-const transaction = async (fn) => {
+const transaction = async (fn, options) => {
   const session = await mongoose.startSession();
-  try { return await session.withTransaction(() => fn(session)); }
+  try { return await session.withTransaction(() => fn(session), options); }
   finally { await session.endSession(); }
 };
+async function reservePayload(user, size, session) {
+  const reserved = await Quota.updateOne({ _id: user, bytes: { $lte: config.quotaBytes() - size } },
+    { $inc: { bytes: size, count: 1 } }, { session });
+  if (!reserved.modifiedCount) throw fail('FILE_QUOTA_EXCEEDED', 413);
+}
+
+async function findPayload(user, size, checksum, identity, session) {
+  const active = { user, status: 'ready', size };
+  const fields = 'user storageId storageTimes size checksum';
+  const exact = await File.findOne({ ...active, checksum }).select(fields).session(session);
+  const generated = identity && await File.findOne({ ...active, source: 'generated', contentKey: identity.key })
+    .select(fields).session(session);
+  if (exact && generated && !storageIdOf(exact).equals(storageIdOf(generated))) {
+    // A new generated version can prove the link between a prior raw upload
+    // and a separately issued workbook. Keep both histories, release one body.
+    for (const witness of [exact, generated]) {
+      const workbook = inspectGeneratedXlsx(await readPayload(witness, session));
+      if (!workbook || !workbook.canonical.equals(identity.canonical)) throw fail('FILE_UNAVAILABLE', 503);
+    }
+    await rehomePayload({ owner: user, dest: storageIdOf(exact), src: storageIdOf(generated),
+      size, session, apply: true });
+  }
+  if (exact) return { storageId: storageIdOf(exact), storageTimes: exact.storageTimes };
+  return generated ? { storageId: storageIdOf(generated), storageTimes: identity.times } : null;
+}
+
 const create = async ({ user, name, mimetype, buffer, generatedPreview = null, documentEdit = null, source = 'upload', resultKey, retention = 'library', session }) => {
   if (!Buffer.isBuffer(buffer) || !buffer.length || buffer.length > (source === 'generated' ? config.generatedMaxBytes() : config.maxBytes())) throw fail('FILE_TOO_LARGE', 413);
   if (!session) return transaction((s) => create({ user, name, mimetype, buffer, generatedPreview, documentEdit, source, resultKey, retention, session: s }));
   if (!['library', 'temporary'].includes(retention) || (retention === 'temporary' && source !== 'generated')) throw fail('INVALID_FILE_RETENTION');
   if (generatedPreview && (source !== 'generated' || Buffer.byteLength(JSON.stringify(generatedPreview)) > 65536)) throw fail('INVALID_FILE_PREVIEW');
   if (documentEdit && (source !== 'generated' || Buffer.byteLength(JSON.stringify(documentEdit)) > 40000)) throw fail('INVALID_DOCUMENT_PROVENANCE');
+  await lockOwner(user, session);
   if (resultKey) {
     const existing = await File.findOne({ user, resultKey }).session(session);
     if (existing) return existing; // Tombstones prevent recreating a deleted result on replay.
   }
-  await Quota.updateOne({ _id: user }, { $setOnInsert: { bytes: 0, count: 0 } }, { upsert: true, session });
-  const reserved = await Quota.updateOne({ _id: user, bytes: { $lte: config.quotaBytes() - buffer.length } },
-    { $inc: { bytes: buffer.length, count: 1 } }, { session });
-  if (!reserved.modifiedCount) throw fail('FILE_QUOTA_EXCEEDED', 413);
-  const [file] = await File.create([{ user, originalName: name, mimetype, size: buffer.length,
-    generatedPreview, documentEdit,
-    checksum: crypto.createHash('sha256').update(buffer).digest('hex'), source, resultKey,
-    retention, expiresAt: retention === 'temporary' ? new Date(Date.now() + 3600000) : null }], { session });
+  const checksum = crypto.createHash('sha256').update(buffer).digest('hex');
+  const identity = source === 'generated' && path.extname(name).toLowerCase() === '.xlsx'
+    ? inspectGeneratedXlsx(buffer) : null;
+  const shared = await findPayload(user, buffer.length, checksum, identity, session);
+  if (!shared) await reservePayload(user, buffer.length, session);
+  const id = new mongoose.Types.ObjectId();
+  const [file] = await File.create([{ _id: id, user, originalName: name, mimetype, size: buffer.length,
+    storageId: id, ...shared, contentKey: identity?.key, generatedPreview, documentEdit, checksum,
+    source, resultKey, retention, expiresAt: retention === 'temporary' ? new Date(Date.now() + 3600000) : null }], { session });
+  if (shared) return file;
   const chunks = [];
   for (let offset = 0; offset < buffer.length; offset += CHUNK_BYTES) chunks.push({ file: file._id, index: chunks.length, data: buffer.subarray(offset, offset + CHUNK_BYTES) });
   await Chunk.insertMany(chunks, { session });
@@ -100,13 +132,16 @@ async function discardStage(filter) {
   await Stage.deleteOne({ _id: stage._id, cleaning: true });
 }
 
-// Match an explicit Library upload against a live original for the same owner.
-// Chat attachments keep distinct IDs even when the bytes are identical.
+// An explicit upload can reuse a compatible original name; direct chat
+// uploads keep their own historical names and attachment metadata.
+function compatibleSuffix(name) {
+  const extension = path.extname(name).slice(1).toLowerCase();
+  return ['jpg', 'jpeg'].includes(extension) ? /\.jpe?g$/i : new RegExp('\\.' + extension + '$', 'i');
+}
+
 function libraryDuplicate(user, upload, session) {
-  const extension = path.extname(upload.name).slice(1).toLowerCase();
-  const suffix = ['jpg', 'jpeg'].includes(extension) ? /\.jpe?g$/i : new RegExp('\\.' + extension + '$', 'i');
   return File.findOne({ user, checksum: upload.checksum, size: upload.size, source: 'upload',
-    status: 'ready', retention: { $ne: 'temporary' }, expiresAt: null, originalName: suffix }).sort({ _id: 1 })
+    status: 'ready', retention: { $ne: 'temporary' }, expiresAt: null, originalName: compatibleSuffix(upload.name) }).sort({ _id: 1 })
     .select('_id originalName mimetype size source status version createdAt retention expiresAt').session(session).lean();
 }
 
@@ -116,35 +151,46 @@ async function saveUpload(args, reuse) {
   // uploadLimit validates the extension before libraryDuplicate builds its suffix.
   if (!Number.isSafeInteger(size) || size < 1 || size > require('./limits').uploadLimit(name)) throw fail('FILE_TOO_LARGE', 413);
   signal?.throwIfAborted();
-  await Quota.updateOne({ _id: user }, { $setOnInsert: { bytes: 0, count: 0 } }, { upsert: true });
   const large = size > STAGED_UPLOAD_THRESHOLD;
-  if (large && reuse) {
-    const existing = await libraryDuplicate(user, upload, null);
-    if (existing) return { outcome: 'existing', file: existing };
-  }
   const id = new mongoose.Types.ObjectId();
-  if (large) {
-    const hasSpace = await Quota.exists({ _id: user, bytes: { $lte: config.quotaBytes() - size } });
-    if (!hasSpace) {
-      // Another upload can publish the same file between the first lookup and the quota read.
-      const existing = reuse && await libraryDuplicate(user, upload, null);
+  const metadata = { _id: id, user, originalName: name, mimetype, size, checksum,
+    source: 'upload', retention: 'library', expiresAt: null };
+
+  async function match(session) {
+    await lockOwner(user, session);
+    signal?.throwIfAborted();
+    if (reuse) {
+      const existing = await libraryDuplicate(user, upload, session);
       if (existing) return { outcome: 'existing', file: existing };
-      throw fail('FILE_QUOTA_EXCEEDED', 413);
     }
+    const shared = await findPayload(user, size, checksum, null, session);
+    if (!shared) return null;
+    const visible = reuse && await File.exists({ ...groupMembers(user, shared.storageId),
+      retention: { $ne: 'temporary' }, expiresAt: null, originalName: compatibleSuffix(name) }).session(session);
+    const [file] = await File.create([{ ...metadata, ...shared }], { session });
+    return { outcome: visible ? 'existing' : 'added', file };
+  }
+
+  if (large) {
+    // A duplicate at full quota must succeed without a second staging buffer.
+    const immediate = await transaction(async session => {
+      const found = await match(session);
+      if (found) return found;
+      if (!await Quota.exists({ _id: user, bytes: { $lte: config.quotaBytes() - size } }).session(session)) {
+        throw fail('FILE_QUOTA_EXCEEDED', 413);
+      }
+      return null;
+    });
+    if (immediate) return immediate;
     await Stage.create({ _id: id, expiresAt: stageDeadline() });
   }
-  let published = false;
+  let adopted = false;
   try {
     if (large) await stageUpload(args, id);
     const saved = await transaction(async session => {
-      signal?.throwIfAborted();
-      if (reuse) {
-        const existing = await libraryDuplicate(user, upload, session);
-        if (existing) return { outcome: 'existing', file: existing };
-      }
-      const reserved = await Quota.updateOne({ _id: user, bytes: { $lte: config.quotaBytes() - size } },
-        { $inc: { bytes: size, count: 1 } }, { session });
-      if (!reserved.modifiedCount) throw fail('FILE_QUOTA_EXCEEDED', 413);
+      const found = await match(session);
+      if (found) return found;
+      await reservePayload(user, size, session);
       if (large) {
         const claim = await Stage.deleteOne({ _id: id, cleaning: false }, { session });
         if (!claim.deletedCount) throw fail('FILE_UNAVAILABLE', 503);
@@ -152,14 +198,15 @@ async function saveUpload(args, reuse) {
         for await (const chunk of uploadChunks(upload, id, signal)) await Chunk.create([chunk], { session });
       }
       signal?.throwIfAborted();
-      const [file] = await File.create([{ _id: id, user, originalName: name, mimetype, size, checksum,
-        source: 'upload', retention: 'library', expiresAt: null }], { session });
+      const [file] = await File.create([{ ...metadata, storageId: id }], { session });
       return { outcome: 'added', file };
     });
-    published = saved.outcome === 'added';
+    // The staging marker is deleted transactionally only when its chunks
+    // became the payload. Aliases may also be 'added' but own no chunks.
+    adopted = String(saved.file.storageId) === String(id);
     return saved;
   } finally {
-    if (large && !published) await discardStage({ _id: id }).catch(() => {}); // Scheduled cleanup retries.
+    if (large && !adopted) await discardStage({ _id: id }).catch(() => {}); // Scheduled cleanup retries.
   }
 }
 
@@ -170,25 +217,53 @@ const owned = async (user, id, { session, includeDeleted = false } = {}) => {
   if (!idOK(String(id))) throw fail('FILE_NOT_FOUND', 404);
   const f = await File.findOne({ _id: id, user }).session(session || null);
   if (!f || (!includeDeleted && (f.status !== 'ready' || (f.expiresAt && f.expiresAt <= new Date())))) throw fail('FILE_NOT_FOUND', 404);
-  return f;
+  return includeDeleted ? f : require('./sharedCache').withCompletedCache(f, session);
 };
 const read = async (user, id, { session } = {}) => {
-  const f = await owned(user, id, { session });
-  const chunks = await Chunk.find({ file: f._id }).session(session || null).sort({ index: 1 });
-  const buffer = Buffer.concat(chunks.map((c) => Buffer.from(c.data)));
-  if (buffer.length !== f.size || crypto.createHash('sha256').update(buffer).digest('hex') !== f.checksum) throw fail('FILE_UNAVAILABLE', 503);
-  return { file: f, buffer };
+  if (!session) {
+    // Migration may rehome old chunks between the metadata and payload reads.
+    return transaction(s => read(user, id, { session: s }), { readConcern: { level: 'snapshot' } });
+  }
+  const file = await owned(user, id, { session });
+  return { file, buffer: await readPayload(file, session) };
 };
-const remove = async (user, id, session) => {
-  if (!session) return transaction((s) => remove(user, id, s));
+const REMOVAL_BATCH = 256;
+
+async function removeSelection(user, id, session, entireLibraryItem) {
+  await lockOwner(user, session);
   const file = await owned(user, id, { session, includeDeleted: true });
   if (file.status === 'deleted') return;
-  await File.updateOne({ _id: file._id }, { $set: { status: 'deleted', deletedAt: new Date(), generatedPreview: null, ocrCache: null, ocrProgress: null, zipCache: null, derivedBytes: 0 } }, { session });
-  await require('../../models/filePreparation').updateMany({ user, file: file._id },
-    { $set: { status: 'cancelled', errorCode: 'FILE_NOT_FOUND' }, $unset: { leaseToken: 1, leaseUntil: 1 } }, { session });
-  await Chunk.deleteMany({ file: file._id }).session(session);
-  await Quota.updateOne({ _id: user }, { $inc: { bytes: -(file.size + (file.derivedBytes || 0)), count: -1 } }, { session });
-};
+  const storageId = storageIdOf(file);
+  const group = groupMembers(user, storageId);
+  // An explicit Files request retires every published alias of its visible
+  // row. Chat/project deletion and temporary cleanup address individual IDs.
+  const publishedGroup = entireLibraryItem && file.retention !== 'temporary' && !file.expiresAt;
+  const published = { ...group, retention: { $ne: 'temporary' }, expiresAt: null };
+  const batch = () => File.find(published).select('_id derivedBytes').limit(REMOVAL_BATCH).session(session).lean();
+  const tombstone = { status: 'deleted', deletedAt: new Date(), generatedPreview: null, ocrCache: null,
+    ocrProgress: null, zipCache: null, derivedBytes: 0 };
+  let refunds = 0;
+  let selected = publishedGroup ? await batch() : [file];
+  while (selected.length) {
+    const ids = selected.map(f => f._id);
+    refunds += selected.reduce((sum, f) => sum + (f.derivedBytes || 0), 0);
+    await File.updateMany({ user, _id: { $in: ids }, status: 'ready' }, { $set: tombstone }, { session });
+    await require('../../models/filePreparation').updateMany({ user, file: { $in: ids } },
+      { $set: { status: 'cancelled', errorCode: 'FILE_NOT_FOUND' }, $unset: { leaseToken: 1, leaseUntil: 1 } }, { session });
+    if (!publishedGroup || selected.length < REMOVAL_BATCH) break;
+    selected = await batch();
+  }
+  const last = !await File.exists(group).session(session);
+  if (last) {
+    await Chunk.deleteMany({ file: storageId }).session(session);
+    refunds += file.size;
+  }
+  if (refunds) await Quota.updateOne({ _id: user }, { $inc: { bytes: -refunds, count: last ? -1 : 0 } }, { session });
+}
+
+const remove = (user, id, session) => session
+  ? removeSelection(user, id, session, false) : transaction(s => removeSelection(user, id, s, false));
+const removeLibraryFile = (user, id) => transaction(s => removeSelection(user, id, s, true));
 // Replacement inside a computation must never delete a file already published to the library.
 const removeTemporary = async (user, id, session) => {
   if (!session) return transaction(s => removeTemporary(user, id, s));
@@ -205,4 +280,4 @@ const cleanup = async () => {
     if (current.status === 'ready' && current.retention !== 'library' && current.expiresAt && current.expiresAt <= new Date()) await remove(f.user, String(f._id), session);
   });
 };
-module.exports = { createUpload, uploadToLibrary, create, owned, read, remove, removeTemporary, cleanup, transaction, dto, idOK };
+module.exports = { createUpload, uploadToLibrary, create, owned, read, remove, removeLibraryFile, removeTemporary, cleanup, transaction, dto, idOK };

@@ -42,7 +42,10 @@ function setup(t) {
   const query = value => ({ lean: async () => value, session() { return this; } });
   t.mock.method(Turn, 'exists', async () => false);
   t.mock.method(Job, 'exists', async () => false);
-  t.mock.method(File, 'findById', value => query(records.find(f => f._id === value)));
+  t.mock.method(File, 'find', filter => query(records.filter(f => f.status === 'ready' &&
+    f.user === filter.user && (f.storageId || f._id) === filter.$or[0].storageId)));
+  t.mock.method(File, 'exists', filter => ({ session: async () => records.some(f =>
+    f.status === 'ready' && filter._id.$in.includes(f._id)) }));
   t.mock.method(Quota, 'findById', () => query(quota));
   t.mock.method(store, 'transaction', async fn => fn('transaction-session'));
   t.mock.method(store, 'remove', async (owner, value, session) => {
@@ -90,5 +93,26 @@ test('tampered duplicate IDs are rejected before deletion', async t => {
   const f = setup(t);
   f.plan.files.push(f.plan.files[0]);
   await assert.rejects(cleanup.apply(f.plan), /duplicate file ID/);
+  assert.deepEqual(f.removed, []);
+});
+
+test('preview lists every current alias with a single physical charge, even when the anchor is deleted', () => {
+  const anchor = { ...file(1, 60), status: 'deleted' };
+  const aliasA = { ...file(2, 60), storageId: id(1) };
+  const aliasB = { ...file(3, 60), storageId: id(1) };
+  const plan = cleanup.buildPlan([anchor, aliasB, aliasA, file(4, 20)], [chunks(1, 60, 2), chunks(4, 20)]);
+  assert.deepEqual(plan.files.map(f => [f.fileId, f.chunkBytes, f.storageId]), [[id(2), 60, id(1)], [id(3), 0, id(1)]]);
+  assert.equal(plan.selectedBytes, 60);
+  assert.equal(plan.selectedChunks, 2);
+  assert.deepEqual(plan.unlinked, []);
+});
+
+test('an alias added or moved after preview invalidates the selection before deletion', async t => {
+  const f = setup(t);
+  f.records.push({ ...file(3, 60), storageId: id(1) });
+  await assert.rejects(cleanup.apply(f.plan), /group changed since preview/);
+  f.records.pop();
+  f.records[0].storageId = id(5);
+  await assert.rejects(cleanup.apply(f.plan), /group changed since preview/);
   assert.deepEqual(f.removed, []);
 });

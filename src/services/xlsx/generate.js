@@ -1,6 +1,7 @@
 const ExcelJS = require('exceljs');
 const {fail} = require('../files/validation');
 const {preview} = require('../files/office');
+const {inspectGeneratedXlsx} = require('../files/xlsxStorageIdentity');
 const engine = require('./engine');
 const formula = require('./formula');
 
@@ -98,8 +99,11 @@ module.exports = async function generate(manifest, maxBytes) {
     book.calcProperties.fullCalcOnLoad = true;
   }
   book.worksheets.forEach(formatSheet);
-  const buffer = Buffer.from(await book.xlsx.writeBuffer());
-  if (buffer.length > maxBytes) throw fail('FILE_TOO_LARGE');
+  const serialized = Buffer.from(await book.xlsx.writeBuffer());
+  if (serialized.length > maxBytes) throw fail('FILE_TOO_LARGE');
+  // ExcelJS assigns wall-clock times to ZIP members; retain workbook metadata
+  // and normalize only container headers before verifying the published bytes.
+  const buffer = inspectGeneratedXlsx(serialized)?.canonical ?? serialized;
   if (!hasTypedCells && manifest.date1904 === undefined) return {buffer, generatedPreview: preview('xlsx', manifest)};
 
   return {buffer, generatedPreview: verifiedPreview(manifest, buffer, formulas)};

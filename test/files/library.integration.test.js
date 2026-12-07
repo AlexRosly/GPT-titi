@@ -62,7 +62,7 @@ integration('same ID in two chats costs one file; clearing either chat preserves
     await require('../../src/controllers/chat/conversation/archiveConversation')({params:{id:String(chat._id)},user:{id:user.id}},response);
     assert.equal((await File.findById(file._id)).status,'ready');
   }
-  const after=await Quota.findById(user._id).lean();assert.equal(after.bytes,before.bytes);assert.equal(after.count,2);
+  const after=await Quota.findById(user._id).lean();assert.equal(after.bytes,before.bytes);assert.equal(after.count,1);assert.equal(await Chunk.countDocuments(),1);
   assert.equal(await ChatMessage.countDocuments(),4);
   await assert.rejects(store.transaction(s=>messages.resolve(user._id,[{fileId:String(file._id)},{fileId:String(file._id).toUpperCase()}],s)),{fileError:'INVALID_ATTACHMENTS'});
 });
@@ -80,10 +80,10 @@ integration('temporary compute exports are hidden, can be published, and cleanup
   const temp=await create({source:'generated',retention:'temporary'});const persistent=await create({source:'generated'});
   assert.equal((await list()).files.length,1);
   await File.updateOne({_id:temp._id},{$set:{retention:'library',expiresAt:null}});
-  assert.equal((await list()).files.length,2);
+  assert.equal((await list()).files.length,1);assert.equal((await list()).quota.bytes,persistent.size);
   await store.removeTemporary(user._id,String(temp._id));assert.equal((await File.findById(temp._id)).status,'ready');
   const expired=await create({source:'generated',retention:'temporary'});await File.updateOne({_id:expired._id},{$set:{expiresAt:new Date(0)}});
-  await store.cleanup();assert.equal((await File.findById(expired._id)).status,'deleted');assert.equal((await File.findById(temp._id)).status,'ready');assert.equal((await File.findById(persistent._id)).status,'ready');
+  await store.cleanup();assert.equal((await File.findById(expired._id)).status,'deleted');assert.equal((await File.findById(temp._id)).status,'ready');assert.equal((await File.findById(persistent._id)).status,'ready');assert.equal((await Quota.findById(user._id)).bytes,persistent.size);assert.equal(await Chunk.countDocuments(),1);
 });
 integration('migration validates bytes, is dry-run/idempotent, preserves temporary/expired/deleted and detects quota drift',async()=>{
   const legacy=await create();await File.updateOne({_id:legacy._id},{$unset:{retention:1},$set:{expiresAt:new Date(Date.now()+86400000)}});
@@ -112,7 +112,7 @@ integration('generated replay returns tombstone; quota limits do not evict exist
   const f=await create({source:'generated',resultKey:'one-output'});await store.remove(user._id,String(f._id));
   const replay=await create({source:'generated',resultKey:'one-output'});assert.equal(replay.status,'deleted');assert.equal(await Chunk.countDocuments(),0);
   const keep=await create();const prev=process.env.FILES_USER_BYTES;process.env.FILES_USER_BYTES=String(keep.size);
-  try{await assert.rejects(create(),{fileError:'FILE_QUOTA_EXCEEDED'});assert.equal((await store.read(user._id,String(keep._id))).buffer.length,keep.size);}finally{if(prev===undefined)delete process.env.FILES_USER_BYTES;else process.env.FILES_USER_BYTES=prev;}
+  try{await assert.rejects(create({buffer:Buffer.from('different bytes')}),{fileError:'FILE_QUOTA_EXCEEDED'});assert.equal((await store.read(user._id,String(keep._id))).buffer.length,keep.size);}finally{if(prev===undefined)delete process.env.FILES_USER_BYTES;else process.env.FILES_USER_BYTES=prev;}
 });
 
 integration('501st upload and generated files use only bytes, with atomic admission and refunds', async t => {
@@ -121,13 +121,13 @@ integration('501st upload and generated files use only bytes, with atomic admiss
   t.after(()=>{ if(prior===undefined) delete process.env.FILES_USER_COUNT; else process.env.FILES_USER_COUNT=prior; });
   const cap=require('../../src/services/files/config').quotaBytes();
   await Quota.create({_id:user._id, count:500, bytes:cap-2});
-  const upload=async()=>{const form=new FormData();form.append('file',new Blob(['x']),'x.txt');
+  const upload=async(content='x')=>{const form=new FormData();form.append('file',new Blob([content]),'x.txt');
     return fetch(root+'/files',{method:'POST',headers:ownHeaders,body:form});};
   assert.equal((await upload()).status,201);
-  const writes=await Promise.allSettled([1,2].map(()=>create({source:'generated',buffer:Buffer.from('y')})));
+  const writes=await Promise.allSettled(['y','z'].map(value=>create({source:'generated',buffer:Buffer.from(value)})));
   assert.equal(writes.filter(w=>w.status==='fulfilled').length,1);
   assert.equal(writes.find(w=>w.status==='rejected').reason.fileError,'FILE_QUOTA_EXCEEDED');
-  const full=await upload();assert.equal(full.status,413);assert.equal((await full.json()).error,'FILE_QUOTA_EXCEEDED');
+  const full=await upload('w');assert.equal(full.status,413);assert.equal((await full.json()).error,'FILE_QUOTA_EXCEEDED');
   const quota=await Quota.findById(user._id);assert.equal(quota.count,502);assert.equal(quota.bytes,cap);
   await store.remove(user._id,String(writes.find(w=>w.status==='fulfilled').value._id));
   assert.equal((await upload()).status,201);
@@ -139,7 +139,7 @@ integration('501st upload and generated files use only bytes, with atomic admiss
 
 integration('paged library: whole-owner filters, stable ties, literal search, no missing or duplicate pages', async()=>{
   for (const [name,size,source] of [['same.PDF',4,'upload'],['SAME.pdf',4,'generated'],['note[1].txt',7,'upload'],['small.xlsx',1,'upload']])
-    await create({name,buffer:Buffer.alloc(size,1),source});
+    await create({name,buffer:Buffer.alloc(size,source==='upload'?1:2),source});
   await create({user:other._id,name:'same.pdf'});
   await create({name:'same.pdf',source:'generated',retention:'temporary'});
   const read=async(params)=>fetch(root+'/files?'+new URLSearchParams({view:'library',limit:1,...params}),{headers:ownHeaders});
@@ -165,7 +165,7 @@ integration('paged library: whole-owner filters, stable ties, literal search, no
     assert.equal((await read(opts)).status,400);
 });
 
-// Files-page deduplication is intentionally opt-in; POST /files is the chat path.
+// Files has a reuse-aware response; the chat endpoint keeps its attachment response.
 async function postUpload(name, bytes, { headers = ownHeaders, library = true } = {}) {
   const form = new FormData();
   form.append('file', new Blob([bytes]), name);
@@ -203,7 +203,9 @@ integration('compare server bytes and format, scoped to active uploads of this o
   const b = await postUpload('original.txt', 'xyz');
   const c = await postUpload('table.csv', input);
   const foreign = await postUpload('original.txt', input, { headers:otherHeaders });
-  for (const result of [a,b,c,foreign]) assert.equal(result.status,201);
+  assert.equal(a.status,200); assert.equal(a.data.outcome,'existing'); assert.equal(a.data.file.source,'upload');
+  for (const result of [b,foreign]) assert.equal(result.status,201);
+  assert.equal(c.data.file.originalName,'table.csv');
   assert.equal(new Set([a,b,c,foreign].map(x=>x.data.file.fileId)).size,4);
   const retry = await postUpload('renamed.TXT', input);
   assert.equal(retry.data.file.fileId, a.data.file.fileId); assert.equal(retry.data.file.originalName,'original.txt');
@@ -213,11 +215,11 @@ integration('compare server bytes and format, scoped to active uploads of this o
   assert.equal(jpg.status,201); assert.equal(alias.status,200); assert.equal(jpg.data.file.fileId,alias.data.file.fileId);
   await store.remove(user._id,a.data.file.fileId);
   const fresh = await postUpload('restored.txt', input);
-  assert.equal(fresh.status,201); assert.notEqual(fresh.data.file.fileId,a.data.file.fileId);
+  assert.equal(fresh.status,200); assert.notEqual(fresh.data.file.fileId,a.data.file.fileId);
   assert.equal((await File.findById(a.data.file.fileId)).status,'deleted');
 });
 
-integration('existing duplicates and direct chat uploads keep their IDs and quota; Files reuses oldest active upload', async () => {
+integration('chat uploads keep their names and historical IDs while sharing one stored payload and quota', async () => {
   const a = await postUpload('old.txt','same',{library:false});
   const b = await postUpload('second.txt','same',{library:false});
   assert.equal(a.status,201); assert.equal(b.status,201);
@@ -227,7 +229,15 @@ integration('existing duplicates and direct chat uploads keep their IDs and quot
   const c = await postUpload('old.txt','same',{library:false});
   assert.equal(c.status,201); assert.notEqual(c.data.file.fileId,a.data.file.fileId);
   assert.equal(await File.countDocuments({status:'ready'}),3);
-  assert.equal((await Quota.findById(user._id)).bytes,12);
+  assert.equal((await Quota.findById(user._id)).bytes,4);
+  assert.equal((await Quota.findById(user._id)).count,1);
+  assert.equal(await Chunk.countDocuments(),1);
+  assert.equal((await list()).files.length,1);
+  for(const f of [a,b,c]) {
+    const saved = await fetch(root+'/files/'+f.data.file.fileId+'/download',{headers:ownHeaders});
+    assert.equal(await saved.text(),'same');
+    assert.ok(saved.headers.get('content-disposition').includes(encodeURIComponent(f.data.file.originalName)));
+  }
   await store.remove(user._id,a.data.file.fileId);
   const next = await postUpload('fourth.txt','same');
   assert.equal(next.data.file.fileId,b.data.file.fileId);
@@ -251,10 +261,11 @@ integration('delete chat with files removes shared uploads and generated outputs
   assert.equal((await File.findById(unrelated._id)).status,'ready');
   assert.equal((await ChatMessage.findById(history._id)).content,'Shared file');
   assert.equal((await ChatConversation.findById(kept._id)).archived,false);
-  assert.equal((await Quota.findById(user._id)).count,quota.count-2);
-  assert.equal((await Quota.findById(user._id)).bytes,quota.bytes-file.size-generated.size);
+  assert.equal((await Quota.findById(user._id)).count,quota.count);
+  assert.equal((await Quota.findById(user._id)).bytes,quota.bytes);
+  assert.deepEqual((await store.read(user._id,unrelated.id)).buffer,Buffer.from('private bytes'));
   assert.equal((await removeChat(user.id,chat.id,true)).deletedFiles,0);
-  assert.equal((await Quota.findById(user._id)).count,quota.count-2);
+  assert.equal((await Quota.findById(user._id)).count,quota.count);
 });
 integration('unchecked deletion and archive preserve files; foreign conversation cannot be deleted', async()=>{
   const removeChat=require('../../src/services/files/deleteConversationFiles');
@@ -341,4 +352,108 @@ integration('busy project member rolls back the entire project cascade',async()=
     assert.equal(String((await ChatConversation.findById(a._id)).project),project.id);
     assert.equal((await File.findById(file._id)).status,'ready');
   }finally{await ChatTurn.deleteOne({_id:turn._id});await Project.deleteOne({_id:project._id});}
+});
+
+integration('ZIP uploaded through Files and then chat keeps both names at full capacity and isolates other owners', async t => {
+  const archive = new (require('jszip'))();
+  archive.file('input.txt', 'source file');
+  const bytes = await archive.generateAsync({type:'nodebuffer'});
+  const prior = process.env.FILES_USER_BYTES;
+  process.env.FILES_USER_BYTES = String(bytes.length);
+  t.after(() => {if (prior === undefined) delete process.env.FILES_USER_BYTES; else process.env.FILES_USER_BYTES = prior;});
+  const first = await postUpload('GPTiti_lookup_input.zip', bytes);
+  assert.equal(first.status,201);
+  const second = await postUpload('attached.zip', bytes, {library:false});
+  assert.equal(second.status,201);
+  const foreign = await postUpload('GPTiti_lookup_input.zip', bytes, {headers:otherHeaders});
+  assert.equal(foreign.status,201);
+  assert.equal(await Chunk.countDocuments(),2);
+  for (const headers of [ownHeaders,otherHeaders]) {
+    const page = await list(headers);
+    assert.equal(page.files.length,1);
+    assert.equal(page.quota.bytes,bytes.length);
+    assert.equal(page.quota.count,1);
+  }
+  for (const {data} of [first, second]) {
+    const response = await fetch(root+'/files/'+data.file.fileId+'/download',{headers:ownHeaders});
+    assert.equal(response.status,200);
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()),bytes);
+    assert.ok(response.headers.get('content-disposition').includes(data.file.originalName));
+    assert.equal((await fetch(root+'/files/'+data.file.fileId+'/download',{headers:otherHeaders})).status,404);
+  }
+  const removed = await fetch(root+'/files/'+first.data.file.fileId,{method:'DELETE',headers:ownHeaders});
+  assert.equal(removed.status,204);
+  const after = await list();
+  assert.equal(after.files.length,0);
+  assert.equal(after.quota.bytes,0);
+  assert.equal((await list(otherHeaders)).files.length,1);
+});
+
+integration('parallel generated results and chat upload share quota and retain delivery-specific editing reports', async t => {
+  const bytes = Buffer.from('identical result');
+  const prior = process.env.FILES_USER_BYTES;
+  process.env.FILES_USER_BYTES = String(bytes.length);
+  t.after(() => {if (prior === undefined) delete process.env.FILES_USER_BYTES; else process.env.FILES_USER_BYTES = prior;});
+  const generate = n => create({
+    name:'result-'+n+'.txt', mimetype:'text/plain', buffer:bytes, source:'generated', retention:'temporary',
+    resultKey:'turn'+n+':1:compute:0', documentEdit:{sourceFileId:String(new mongoose.Types.ObjectId()),verified:n},
+  });
+  const [one,two,uploaded] = await Promise.all([generate(1), generate(2), postUpload('input.txt',bytes,{library:false})]);
+  assert.equal(uploaded.status,201);
+  assert.notEqual(one.id,two.id);
+  assert.notEqual(one.documentEdit.sourceFileId,two.documentEdit.sourceFileId);
+  assert.deepEqual((await list()).files.map(f=>f.source),['upload']);
+  await File.updateMany({_id:{$in:[one._id,two._id]}},{$set:{retention:'library',expiresAt:null}});
+  const page = await (await fetch(root+'/files?view=library&source=generated',{headers:ownHeaders})).json();
+  assert.equal(page.files.length,1);
+  assert.equal((await list()).files.length,1);
+  assert.equal(page.quota.count,1);
+  assert.equal(page.quota.bytes,bytes.length);
+  assert.equal(await Chunk.countDocuments(),1);
+  for (const [i,file] of [one,two].entries()) {
+    const read = await store.read(user.id,file.id);
+    assert.equal(read.file.originalName,'result-'+(i+1)+'.txt');
+    assert.equal(read.file.resultKey,'turn'+(i+1)+':1:compute:0');
+    assert.deepEqual(read.file.documentEdit,file.documentEdit);
+    assert.deepEqual(read.buffer,bytes);
+    const sameTurn = await generate(i+1);
+    assert.equal(sameTurn.id,file.id);
+  }
+});
+
+integration('old assistant attachments retain original IDs, names, reports and downloads after migration', async () => {
+  const {migrateDuplicates} = require('../../src/services/files/deduplicateLibrary');
+  const bytes = Buffer.from('old delivered content');
+  const checksum = require('node:crypto').createHash('sha256').update(bytes).digest('hex');
+  const old = [];
+  for (const [i,name] of ['first.txt','second.txt'].entries()) {
+    const chat = await ChatConversation.create({user:user._id,title:'Historical '+name});
+    const file = await File.create({
+      user:user._id, originalName:name, mimetype:'text/plain', size:bytes.length, checksum, source:'generated',
+      retention:'library', resultKey:'historical-turn-'+i+':1:0', documentEdit:{sourceFileId:String(new mongoose.Types.ObjectId()),verified:i+1},
+    });
+    await Chunk.create({file:file._id,index:0,data:bytes});
+    const message = await ChatMessage.create({user:user._id,conversation:chat._id,role:'assistant',content:'Prepared '+name,attachments:[{...store.dto(file),storage:'private'}]});
+    old.push({file,message,chat});
+  }
+  await Quota.create({_id:user._id,bytes:bytes.length*2,count:2});
+  await migrateDuplicates({owner:user._id,apply:true});
+  const page = await list();
+  assert.equal(page.files.length,1);
+  assert.equal(page.quota.bytes,bytes.length);
+  assert.equal(page.quota.count,1);
+  assert.equal(await Chunk.countDocuments(),1);
+  for (const {file,message,chat} of old) {
+    const [history] = await messages.hydrate(user._id,[await ChatMessage.findOne({_id:message._id,conversation:chat._id})]);
+    assert.equal(history.attachments[0].fileId,file.id);
+    assert.equal(history.attachments[0].originalName,file.originalName);
+    assert.equal(history.attachments[0].downloadUrl,store.dto(file).downloadUrl);
+    const persisted = await store.owned(user._id,file.id);
+    assert.deepEqual(persisted.documentEdit,file.documentEdit);
+    assert.equal(persisted.resultKey,file.resultKey);
+    const response = await fetch(root+'/files/'+file.id+'/download',{headers:ownHeaders});
+    assert.equal(response.status,200);
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()),bytes);
+    assert.ok(response.headers.get('content-disposition').includes(file.originalName));
+  }
 });

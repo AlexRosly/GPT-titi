@@ -63,12 +63,12 @@ test.after(async () => {
     await mongoose.disconnect();
   }
 });
-const fixture = async (content, filename = "result.txt") => {
+const fixture = async (content, filename = "result.txt", chat = conversation) => {
   const accepted = await accept({
     userId: user._id,
     payload: {
       clientMessageId: crypto.randomUUID(),
-      conversationId: conversation.id,
+      conversationId: chat.id,
       modelId,
       message: "Create a file",
       files: [],
@@ -89,6 +89,36 @@ const fixture = async (content, filename = "result.txt") => {
   );
   return { ...claim, usage };
 };
+test("different chats publish independent results backed by one payload", {skip: !uri}, async () => {
+  const bytes = "the same independently generated answer";
+  const prior = await Quota.findById(user._id);
+  const files = [];
+  for (const filename of ["first-answer.txt", "second-answer.txt"]) {
+    const chat = await models.ChatConversation.create({user: user._id, modelId});
+    const { turn, leaseToken, usage } = await fixture(bytes, filename, chat);
+    await worker.commitCompletion(turn, leaseToken, "Done", usage);
+    const saved = await snapshot(await models.ChatTurn.findById(turn._id));
+    assert.equal(saved.assistantMessage.attachments.length, 1);
+    const [attachment] = saved.assistantMessage.attachments;
+    const {file, buffer} = await store.read(user._id, attachment.fileId);
+    assert.equal(buffer.toString(), bytes);
+    assert.equal(file.originalName, filename);
+    assert.equal(file.resultKey, `${turn.turnId}:1:0`);
+    assert.equal(await models.ChatBillingLedger.countDocuments({turnId:turn.turnId}), 1);
+    files.push(file);
+  }
+  assert.notEqual(files[0].id, files[1].id);
+  const charged = await Quota.findById(user._id);
+  assert.equal(charged.bytes - (prior?.bytes || 0), Buffer.byteLength(bytes));
+  assert.equal(charged.count - (prior?.count || 0), 1);
+  const page = await require("../../src/services/files/libraryList").page(user._id, {q:"-answer.txt"});
+  assert.equal(page.files.length, 1);
+  await store.remove(user._id, files[0].id);
+  assert.equal((await store.read(user._id, files[1].id)).buffer.toString(), bytes);
+  await store.remove(user._id, files[1].id);
+  assert.equal((await Quota.findById(user._id)).bytes, prior?.bytes || 0);
+});
+
 test(
   "completion commits real file and V2 references, recovery never duplicates file or charge",
   { skip: !uri },

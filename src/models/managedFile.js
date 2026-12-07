@@ -5,6 +5,11 @@ const schema = new Schema({
   mimetype: { type: String, required: true },
   size: { type: Number, required: true },
   checksum: { type: String, required: true },
+  // Physical FileChunk owner. Older records keep their own _id as the chunk owner.
+  storageId: Schema.Types.ObjectId,
+  contentKey: String,
+  // An old generated ZIP may need its original DOS timestamps on download.
+  storageTimes: Buffer,
   source: { type: String, enum: ['upload', 'generated'], required: true },
   status: { type: String, enum: ['ready', 'deleted'], default: 'ready' },
   retention: { type: String, enum: ['library', 'temporary'] },
@@ -25,7 +30,11 @@ schema.index({ status: 1, expiresAt: 1 });
 schema.index({ user: 1, status: 1, _id: -1 });
 schema.index({ user: 1, status: 1, size: -1, _id: -1 });
 schema.index({ user: 1, status: 1, originalName: 1, _id: 1 }, { collation: { locale: 'en', strength: 2 } });
-// Non-unique: previous copies and direct chat uploads must remain independent.
+// Payloads can be referenced by multiple independently owned chat attachments.
+schema.index({ user: 1, status: 1, checksum: 1, size: 1 });
+schema.index({ storageId: 1, status: 1, user: 1 });
+schema.index({ user: 1, contentKey: 1, size: 1 }, { partialFilterExpression: { contentKey: { $type: 'string' }, status: 'ready' } });
+// The Files upload endpoint can additionally reuse an existing logical upload.
 schema.index({ user: 1, checksum: 1, size: 1, _id: 1 },
   { partialFilterExpression: { source: 'upload', status: 'ready' } });
 module.exports = model('ManagedFile', schema);

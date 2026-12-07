@@ -30,7 +30,7 @@ router.post('/', require('../services/files/streamUpload').receive(async (req, r
   const file = await store.createUpload({ user: req.user._id, upload: req.file, signal: req.uploadSignal });
   res.status(201).json({ success: true, file: store.dto(file) });
 }));
-// Separate from POST /files: the chat composer never opts into library reuse.
+// Files reports whether an existing upload was reused; the chat path returns an attachment.
 router.post('/library-upload', require('../services/files/streamUpload').receive(async (req, res) => {
   const { outcome, file } = await store.uploadToLibrary({ user: req.user._id, upload: req.file, signal: req.uploadSignal });
   res.status(outcome === 'added' ? 201 : 200).json({ success: true, outcome, file: store.dto(file) });
@@ -89,20 +89,9 @@ router.post('/:id/prepare', express.json({ limit: '1kb' }), handle(async (req, r
   }
 }));
 router.get('/', handle(async (req, res) => {
-  if (req.query.view === 'library') {
-    return res.json(await require('../services/files/libraryList').page(req.user._id, req.query));
-  }
-  const File = require('../models/managedFile');
-  const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 20, 1), 100);
-  const filter = { user: req.user._id, status: 'ready', retention: { $ne: 'temporary' }, expiresAt: null };
-  if (req.query.before) {
-    if (!store.idOK(req.query.before)) return res.status(400).json({ error: 'INVALID_CURSOR' });
-    filter._id = { $lt: req.query.before };
-  }
-  const files = await File.find(filter).sort({ _id: -1 }).limit(limit).lean();
-  const quota = await require('../models/fileQuota').findById(req.user._id).lean();
-  res.json({ files: files.map(store.dto), nextCursor: files.length === limit ? String(files.at(-1)._id) : null,
-    quota: { bytes: quota?.bytes || 0, count: quota?.count || 0, maxBytes: config.quotaBytes(), maxCount: config.quotaBytes() } });
+  const library = require('../services/files/libraryList');
+  const page = req.query.view === 'library' ? library.page : library.legacyPage;
+  res.json(await page(req.user._id, req.query));
 }));
 router.get('/:id', handle(async (req, res) => res.json({ file: store.dto(await store.owned(req.user._id, req.params.id, { includeDeleted: true })) })));
 router.get('/:id/download', handle(async (req, res) => {
@@ -155,5 +144,8 @@ router.get('/:id/preview', handle(async (req, res) => {
   res.json({ kind: text ? 'text' : 'unavailable', mimetype: file.mimetype,
     text: text ? buffer.subarray(0, 65536).toString('utf8') : null, truncated: text && buffer.length > 65536 });
 }));
-router.delete('/:id', handle(async (req, res) => { await store.remove(req.user._id, req.params.id); res.status(204).end(); }));
+router.delete('/:id', handle(async (req, res) => {
+  await store.removeLibraryFile(req.user._id, req.params.id);
+  res.status(204).end();
+}));
 module.exports = router;

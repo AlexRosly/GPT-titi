@@ -68,21 +68,22 @@ async function inspect(db, ObjectId) {
   report.storedAnswer = Object.fromEntries(cases.map(([key,c]) => [key,classify(answer?.content,c)]));
   const refs = turn.files.map(f => String(f.fileId||f.id||f._id||'')).filter(id=>/^[a-f0-9]{24}$/i.test(id));
   const file = await db.collection('managedfiles').findOne({_id:{$in:refs.map(id=>new ObjectId(id))},user:turn.user,
-    checksum:expectedHash,size:32_000_000},selects({checksum:1,size:1,zipCache:1,updatedAt:1,status:1}));
+    checksum:expectedHash,size:32_000_000},{...selects({checksum:1,size:1,zipCache:1,updatedAt:1,status:1,storageId:1,storageTimes:1}),promoteBuffers:true});
   if (!file) return 'test_archive_not_found_or_checksum_differs';
   const cache = file.zipCache;
   report.savedCache = {fileId:String(file._id),fileStatus:file.status,fileUpdatedAt:file.updatedAt,
     revision:cache?.ocrQualityRevision ?? null, checksumMatches:cache?.checksum===file.checksum,
     ocrPages:cache?.ocrPages ?? null, hasOcrKind:cache?.kinds?.includes('ocr') ?? null, values:fields(cache?.text)};
   if (file.status !== 'ready') return 'archive_unavailable';
-  const chunks = db.collection('filechunks').find({file:file._id}, {...selects({data:1,index:1}),promoteBuffers:true}).sort({index:1});
+  const chunks = db.collection('filechunks').find({file:file.storageId || file._id}, {...selects({data:1,index:1}),promoteBuffers:true}).sort({index:1});
   let size = 0, index = 0;
   const parts = [];
   for await (const row of chunks) {
     if (row.index !== index++ || !Buffer.isBuffer(row.data) || (size += row.data.length) > file.size) return 'invalid_stored_chunks';
     parts.push(row.data);
   }
-  const buffer = Buffer.concat(parts,size);
+  let buffer = Buffer.concat(parts,size);
+  if (file.storageTimes) buffer = app('./src/services/files/xlsxStorageIdentity').restoreXlsxTimes(buffer,file.storageTimes);
   if (size !== file.size || crypto.createHash('sha256').update(buffer).digest('hex') !== expectedHash) return 'stored_bytes_mismatch';
   report.archiveChecksumVerified = true;
   const zip = app('./src/services/files/zipInput');

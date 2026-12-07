@@ -32,7 +32,7 @@ integration('private storage survives reread; owner isolation; idempotent deleti
 integration('concurrent quota claims cannot overspend and rollback does not leave chunks', async () => {
   process.env.FILES_USER_BYTES = '10';
   try {
-    const results = await Promise.allSettled([1, 2].map(() => store.create({ user, name: 'q.txt', mimetype: 'text/plain', buffer: Buffer.alloc(8) })));
+    const results = await Promise.allSettled([1, 2].map(value => store.create({ user, name: 'q.txt', mimetype: 'text/plain', buffer: Buffer.alloc(8, value) })));
     assert.equal(results.filter(x => x.status === 'fulfilled').length, 1);
     assert.equal((await Quota.findById(user)).bytes, 8);
     const f = results.find(x => x.status === 'fulfilled').value;
@@ -133,12 +133,16 @@ integration('large uploads publish once, keep independent chat IDs and remove un
     const chatFile = await store.createUpload(args);
     assert.notEqual(String(chatFile._id), String(pair[0].file._id));
     assert.deepEqual((await store.read(owner, chatFile.id)).buffer, bytes);
-    assert.equal((await Quota.findById(owner)).bytes, bytes.length * 2);
-    process.env.FILES_USER_BYTES = String(bytes.length * 2);
+    assert.equal((await Quota.findById(owner)).bytes, bytes.length);
+    assert.equal(await Chunk.countDocuments(), before + Math.ceil(bytes.length / (256 * 1024)));
+    process.env.FILES_USER_BYTES = String(bytes.length);
     try {
       assert.equal((await store.uploadToLibrary(args)).outcome, 'existing');
-      await assert.rejects(store.createUpload({user:owner, upload:{...upload, handle:null}}),
-        {fileError:'FILE_QUOTA_EXCEEDED'});
+      const repeated = await store.createUpload(args);
+      assert.deepEqual((await store.read(owner, repeated.id)).buffer, bytes);
+      await store.remove(owner, repeated.id);
+      const different = { ...upload, checksum: '1'.repeat(64) };
+      await assert.rejects(store.createUpload({ user: owner, upload: different }), {fileError:'FILE_QUOTA_EXCEEDED'});
     } finally {
       delete process.env.FILES_USER_BYTES;
     }
@@ -164,4 +168,41 @@ integration('cleanup after interruption only removes expired upload stages', asy
   assert.equal(await Stage.exists({_id:expired._id}), null);
   assert.equal(await Chunk.countDocuments({file:active._id}), 1);
   assert.ok(await Stage.exists({_id:active._id}));
+});
+
+integration('generated witness joins separate raw upload and time-only workbook groups online', async () => {
+  const account = new mongoose.Types.ObjectId();
+  const a = await require('../xlsx/fixtures').fixture(2);
+  const b = Buffer.from(a), c = Buffer.from(a);
+  for (const { local, central } of require('../../src/services/files/officeInputZip').readDirectory(a).values()) {
+    for (const offset of [local + 10, central + 12]) {
+      b.writeUInt32LE(0x5d210001, offset);
+      c.writeUInt32LE(0x5d210002, offset);
+    }
+  }
+  const save = (buffer, source, resultKey, retention = 'library') => store.create({ user: account,
+    name: 'dates.xlsx', mimetype: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    source, resultKey, buffer, retention });
+  const upload = await save(a, 'upload');
+  const separate = await save(c, 'upload');
+  const first = await save(b, 'generated', 'turn:first');
+  const temporary = await save(b, 'generated', 'turn:staged', 'temporary');
+  const before = await Quota.findById(account);
+  assert.equal(before.count, 3);
+  assert.equal(before.bytes, a.length * 3);
+
+  const [bridge, retry] = await Promise.all([save(a,'generated','turn:bridge'), save(a,'generated','turn:bridge')]);
+  assert.equal(bridge.id, retry.id);
+  assert.equal((await Quota.findById(account)).bytes, a.length * 2);
+  assert.equal((await Quota.findById(account)).count, 2);
+  assert.equal(await Chunk.countDocuments({ file: first._id }), 0);
+  for (const [f, original] of [[upload,a], [first,b], [bridge,a], [temporary,b], [separate,c]]) {
+    assert.deepEqual((await store.read(account,f.id)).buffer, original);
+  }
+  await store.remove(account,upload.id);
+  await store.removeTemporary(account,temporary.id);
+  assert.equal((await File.findById(temporary.id)).status,'deleted');
+  assert.deepEqual((await store.read(account,first.id)).buffer,b);
+  assert.deepEqual((await store.read(account,bridge.id)).buffer,a);
+  assert.equal((await Quota.findById(account)).count,2);
 });

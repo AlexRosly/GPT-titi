@@ -401,7 +401,9 @@ function markForRecalculation(parts) {
  parts.set(path,change(xml,patches));
 }
 async function writeVerified(parts){
- const zip=new(require('jszip'))();for(const [name,b]of parts)zip.file(name,b,{createFolders:false});
+ const zip=new(require('jszip'))();
+ const date=new Date(Date.UTC(1980,0,1));
+ for(const [name,b]of parts)zip.file(name,b,{createFolders:false,date});
  const buffer=await zip.generateAsync({type:'nodebuffer',compression:'DEFLATE',compressionOptions:{level:6}});
  if(buffer.length>require('../files/config').generatedMaxBytes())throw fail('COMPUTE_OUTPUT_LIMIT');
  // Reopen the final container; verify untouched part bytes and the exact edited XML.

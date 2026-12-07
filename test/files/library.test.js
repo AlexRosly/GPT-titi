@@ -20,9 +20,10 @@ test('normal uploads and generated outputs persist; only internal staged exports
   const store = require('../../src/services/files/store');
   const writes=[];
   t.mock.method(Quota,'updateOne',async()=>({modifiedCount:1}));
+  t.mock.method(File,'findOne',()=>({select:()=>({session:async()=>null})}));
   t.mock.method(File,'create',async docs=>{writes.push(docs[0]);return [{...docs[0],_id:'abc'}];});
   t.mock.method(Chunk,'insertMany',async()=>{});
-  const base={user:'owner',name:'a.txt',mimetype:'text/plain',buffer:Buffer.from('text'),session:{}};
+  const base={user:'owner',name:'a.txt',mimetype:'text/plain',buffer:Buffer.from('text'),session:{inTransaction:()=>true}};
   await store.create(base);await store.create({...base,source:'generated'});await store.create({...base,source:'generated',retention:'temporary'});
   assert.deepEqual(writes.map(f=>f.retention),['library','library','temporary']);
   assert.equal(writes[0].expiresAt,null);assert.equal(writes[1].expiresAt,null);assert.ok(writes[2].expiresAt>Date.now());

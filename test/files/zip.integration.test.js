@@ -111,3 +111,32 @@ test('new turn upgrades cached OCR from a previous revision before building ZIP 
  }
  assert.equal(reads,2);
 });
+
+test('two issued IDs can read the same ZIP extraction with one payload and one cache charge', opts, async () => {
+  const f = await fixture();
+  const { buffer } = await store.read(f.user.id, f.file.id);
+  const second = await store.create({
+    user: f.user.id, name: 'renamed.zip', mimetype: 'application/zip', buffer,
+    source: 'generated', resultKey: crypto.randomUUID(),
+  });
+  assert.notEqual(String(second._id), f.file.id);
+  await input.prepare(f.user.id, f.file.id, {});
+  const firstQuota = await Quota.findById(f.user.id).lean();
+  assert.ok(firstQuota.bytes > buffer.length);
+  await input.prepare(f.user.id, String(second._id), {});
+  const secondQuota = await Quota.findById(f.user.id).lean();
+  assert.equal(secondQuota.bytes, firstQuota.bytes);
+  assert.equal(secondQuota.count, 1);
+  const view = await store.owned(f.user.id, String(second._id));
+  assert.equal(view.originalName, 'renamed.zip');
+  assert.equal(view.zipCache.checksum, second.checksum);
+  const stored = await File.findById(second._id).lean();
+  assert.equal(stored.derivedBytes, 0);
+  assert.equal(stored.zipCache, null);
+  const preview = await request(f, '/files/' + second._id + '/preview');
+  assert.equal((await preview.json()).kind, 'archive');
+  await store.remove(f.user.id, f.file.id);
+  assert.deepEqual((await store.read(f.user.id, String(second._id))).buffer, buffer);
+  await input.prepare(f.user.id, String(second._id), {});
+  assert.equal((await Quota.findById(f.user.id)).bytes, firstQuota.bytes);
+});

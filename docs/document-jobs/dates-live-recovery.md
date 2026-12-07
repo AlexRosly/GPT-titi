@@ -1,0 +1,73 @@
+# Live acceptance: the supplied date workbook
+
+This temporary operator tool exercises one real GPT-5.4 request from a new chat.
+It uses the application's MongoDB and normal billing; it does not delete a test
+database or mock the provider. Run automated tests separately before arming.
+
+The exact source `GPTiti_dates_input.xlsx` has SHA-256
+`20931f12377446dc4c6dc25c38462f7bac2dc3fd908617c27c7dcc88ea069456`.
+The source sheet is `Копія листопада`, B2 is 3 and B3 is 2. Only O2:R3 should
+change. Expected cached results are O2=45351 (2024-02-29), P2=2024, Q2=2, R2=29;
+O3=45322 (2024-01-31), P3=2024, Q3=1, R3=31. Preserve the source file unchanged.
+
+## Procedure
+
+1. Deploy these scripts to the backend checkout on Ubuntu and run
+   `npm run test:date-recovery`.
+2. In GPTiti create a new empty chat and select GPT-5.4. Copy the 24-character
+   conversation ID from `/front/chats/ID`. Do not send a request yet.
+3. Wait until other queued/processing chat requests finish. The next step
+   briefly restarts this PM2 backend, retaining its existing Node options.
+4. In tmux, from the backend root:
+
+   ```bash
+   node scripts/dateRecoveryQa.js arm --conversation-id ID --pm2-id 1
+   set -o pipefail
+   node scripts/dateRecoveryQa.js status --wait | tee /tmp/dates-recovery-report.json
+   ```
+
+   Proceed only after `ARMED`. The second command waits up to ten minutes;
+   it is an observer and does not send the chat request. The scope expires
+   after one hour. Reattach to the same tmux session if SSH disconnects.
+5. In that exact empty chat, attach the original source and send ONCE:
+
+   > У прикріпленій книзі на аркуші «Копія листопада» зміни клітинки O2:R3. У O2 запиши =DATE(2024,B2,0), у P2 запиши =YEAR(O2), у Q2 запиши =MONTH(O2), у R2 запиши =DAY(O2). У рядку 3 змісти відносні посилання на один рядок вниз. Поверни файл під назвою GPTiti_dates_test.xlsx. Відповідай англійською.
+
+6. Expect JSON with `passed:true`, equal checkpoint/resume job IDs and cursors,
+   a positive checkpoint cursor/chunk count, `jobStatus:ready`,
+   `turnStatus:completed`, `billingCount:1`, `attachmentCount:1`,
+   `written:8`, `verified:8` and an English summary. Download the file and save
+   a screenshot. Compare the eight formulas, cached results and the remaining
+   workbook with the original separately; the server report checks the stored
+   verification report, not a second independent workbook comparison.
+7. Disable the temporary preload after the run, including failed runs:
+
+   ```bash
+   node scripts/dateRecoveryQa.js disarm
+   ```
+
+   This restores the saved Node options and briefly restarts the backend.
+   Evidence remains in `backups/date-recovery/active.json` (ignored by Git).
+   Do not run `pm2 save` while the temporary preload is installed.
+
+## Mechanism and limits
+
+No application service is patched on disk. A temporary Node preload wraps the
+XLSX processing entry point in the PM2 backend. It matches the conversation,
+GPT-5.4 model, exact source checksum, XLSX adapter and result filename. Other
+jobs run normally. Worker threads do not install the wrapper.
+
+The first matching chunk callback is awaited to commit its real transaction.
+Only then does the tool persist checkpoint evidence and inject a single
+`DOCUMENT_WORKER_CRASH` error. The normal queue requeues the SAME job and
+continues after its normal delay; the hook records the saved cursor on that
+next claim. It never resets a cursor, edits a balance or sends another model
+request. This tests a controlled job-worker failure, rather than SIGKILL of the
+entire backend. Separate existing integration tests exercise actual SIGKILL.
+
+If the model fails before a job is queued, chooses a different source or does
+not produce the expected edit, there is no injected error and acceptance is
+not reported as successful. The control file is private and expires after an
+hour; it never stores the MongoDB connection string. A new QA run cannot
+overwrite an enabled run. `disarm` restores only the known saved Node options
+and refuses to overwrite a separately changed PM2 configuration.

@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const qa = require('../../scripts/lib/dateRecoveryQa');
-const { report } = require('../../scripts/dateRecoveryQa');
+const { report, createEmptyQaChat, validateProcessEntry } = require('../../scripts/dateRecoveryQa');
 
 const config = () => ({ version: 1, id: 'one-test', enabled: true, conversationId: '0123456789abcdef01234567',
   sourceChecksum: qa.SOURCE_SHA256, filename: qa.FILENAME, modelId: 'gpt-5.4', expiresAt: new Date(Date.now() + 60000).toISOString() });
@@ -104,4 +104,36 @@ test('a replaced QA session cannot certify another conversation', async t => {
   t.mock.method(qa,'readControl',()=>({...config(),id:'another-session'}));
   const db = {collection:()=>assert.fail('Do not inspect another session as this one')};
   assert.deepEqual(await report(db,config()),{passed:false,error:'QA_SESSION_CHANGED'});
+});
+
+test('creates a separate empty GPT-5.4 chat with schema defaults and the same owner, without copying history or project', async () => {
+  const { ObjectId } = require('mongodb');
+  const source = {_id:new ObjectId(),user:new ObjectId(),modelId:'gpt-5.5',project:new ObjectId(),title:'Existing chat'};
+  const before = JSON.stringify(source), inserted = [];
+  const db = {collection:name=>{
+    assert.equal(name,'chatconversations');
+    return {insertOne:async document=>{inserted.push(document);return {insertedId:document._id};}};
+  }};
+  const created = await createEmptyQaChat(db,source);
+  assert.notEqual(String(created._id),String(source._id));
+  assert.equal(String(created.user),String(source.user));assert.equal(created.modelId,'gpt-5.4');
+  assert.equal(created.archived,false);assert.equal(created.project,null);assert.equal(created.title,'Dates recovery QA');
+  assert.ok(created.createdAt instanceof Date);assert.ok(created.updatedAt instanceof Date);
+  assert.equal(inserted.length,1);assert.equal(JSON.stringify(source),before);
+  assert.equal(created.messages,undefined);assert.equal(created.appTokens,undefined);
+  assert.doesNotThrow(()=>require('mongodb').BSON.serialize(created));
+  await assert.rejects(createEmptyQaChat({collection:()=>assert.fail('Invalid owner must not be inserted')},{}),/no valid owner/);
+});
+
+test('PM2 validation accepts the backend server and npm start, preserves existing Node options, and rejects other apps', () => {
+  const base = {pm2_env:{pm_cwd:qa.ROOT,pm_exec_path:path.join(qa.ROOT,'server.js'),exec_mode:'fork_mode',status:'online',NODE_OPTIONS:'--max-old-space-size=1024'}};
+  assert.equal(validateProcessEntry(base).nodeOptions,'--max-old-space-size=1024');
+  for(const args of [['start'],['run','start'],'run start']) {
+    assert.equal(validateProcessEntry({pm2_env:{...base.pm2_env,pm_exec_path:'/usr/bin/npm',args}}).status,'online');
+  }
+  for(const patch of [{pm_cwd:path.dirname(qa.ROOT)},{exec_mode:'cluster_mode'},
+    {pm_exec_path:'/usr/bin/npm',args:['run','dev']},{pm_exec_path:'/usr/bin/npm',args:['run','build']},
+    {pm_exec_path:path.join(qa.ROOT,'different.js')}]) {
+    assert.throws(()=>validateProcessEntry({pm2_env:{...base.pm2_env,...patch}}),/Expected a fork-mode PM2 backend/);
+  }
 });

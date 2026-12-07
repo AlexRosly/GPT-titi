@@ -9,16 +9,35 @@ function pm2(args, options = {}) {
   if (result.error || result.status !== 0) throw Error('PM2 command failed. Inspect pm2 status locally; no credentials were printed.');
   return result.stdout;
 }
+function validateProcessEntry(entry) {
+  const env = entry?.pm2_env || {};
+  const script = path.resolve(env.pm_exec_path || '.');
+  const args = Array.isArray(env.args) ? env.args.map(String) : typeof env.args === 'string' ? env.args.trim().split(/\s+/) : [];
+  const npmStart = ['npm','npm-cli.js'].includes(path.basename(script)) &&
+    (args.join(' ') === 'start' || args.join(' ') === 'run start');
+  if (!entry || path.resolve(env.pm_cwd || '.') !== qa.ROOT ||
+      (script !== path.join(qa.ROOT, 'server.js') && !npmStart) || env.exec_mode === 'cluster_mode') {
+    throw Error('Expected a fork-mode PM2 backend from this checkout: server.js or npm start.');
+  }
+  return { nodeOptions: env.NODE_OPTIONS ?? env.env?.NODE_OPTIONS ?? '', status: env.status };
+}
 function processInfo(id) {
   let entries;
   try { entries = JSON.parse(pm2(['jlist'])); } catch { throw Error('Could not read PM2 process metadata. Check pm2 list locally.'); }
   const entry = entries.find(item => String(item.pm_id) === String(id));
-  if (!entry || path.resolve(entry.pm2_env.pm_cwd) !== qa.ROOT ||
-      path.resolve(entry.pm2_env.pm_exec_path) !== path.join(qa.ROOT, 'server.js') ||
-      entry.pm2_env.exec_mode === 'cluster_mode') {
-    throw Error('Expected a single PM2 server.js process from this backend checkout.');
-  }
-  return { nodeOptions: entry.pm2_env.NODE_OPTIONS ?? entry.pm2_env.env?.NODE_OPTIONS ?? '', status: entry.pm2_env.status };
+  return validateProcessEntry(entry);
+}
+async function createEmptyQaChat(db, source) {
+  const { ChatConversation } = require('../src/models');
+  const now = new Date();
+  const document = new ChatConversation({ user: source.user, modelId: 'gpt-5.4',
+    title: 'Dates recovery QA', createdAt: now, updatedAt: now });
+  if (document.validateSync()) throw Error('Cannot create the QA chat: the reference chat has no valid owner.');
+  const conversation = document.toObject();
+  // Apply the application's schema defaults without opening a second connection.
+  // Copy only ownership from the reference chat, never messages or project links.
+  await db.collection('chatconversations').insertOne(conversation);
+  return conversation;
 }
 async function report(db, control) {
   const saved = qa.readControl();
@@ -46,10 +65,10 @@ async function report(db, control) {
 }
 async function main() {
   const [command, ...args] = process.argv.slice(2);
-  if (!['arm','status','disarm'].includes(command) || (command === 'arm' && (args.length !== 4 || args[0] !== '--conversation-id' ||
+  if (!['arm','status','disarm'].includes(command) || (command === 'arm' && (args.length !== 4 || !['--conversation-id','--new-chat-from'].includes(args[0]) ||
       !/^[a-f0-9]{24}$/i.test(args[1]) || args[2] !== '--pm2-id' || !/^\d+$/.test(args[3]))) ||
       (command === 'status' && args.length > 0 && !(args.length === 1 && args[0] === '--wait')) || (command === 'disarm' && args.length)) {
-    throw Error('Usage: node scripts/dateRecoveryQa.js arm --conversation-id ID --pm2-id 1 | status [--wait] | disarm');
+    throw Error('Usage: node scripts/dateRecoveryQa.js arm --conversation-id ID --pm2-id 4 OR arm --new-chat-from EXISTING_CHAT_ID --pm2-id 4 | status [--wait] | disarm');
   }
   if (command === 'disarm') {
     const control = qa.readControl();
@@ -74,16 +93,19 @@ async function main() {
       if (process.platform !== 'linux') throw Error('Run arm on the Ubuntu backend server.');
       const previous = qa.readControl();
       if (previous?.enabled) throw Error('A previous QA session is still enabled. Run disarm first.');
-      const conversationId = args[1], pm2Id = Number(args[3]);
-      const conversation = await db.collection('chatconversations').findOne({ _id: new ObjectId(conversationId), archived: false });
-      if (!conversation || await db.collection('chatturns').countDocuments({ conversation: conversation._id })) {
-        throw Error('Create a new empty chat and use its ID before sending the request.');
+      const newChat = args[0] === '--new-chat-from', pm2Id = Number(args[3]);
+      let conversation = await db.collection('chatconversations').findOne({ _id: new ObjectId(args[1]), archived: false });
+      if (!conversation) throw Error('The specified chat was not found or is archived in the configured backend database.');
+      if (!newChat && await db.collection('chatturns').countDocuments({ conversation: conversation._id })) {
+        throw Error('This chat already has requests. Use arm --new-chat-from THIS_CHAT_ID --pm2-id YOUR_BACKEND_PM2_ID to create an empty QA chat.');
       }
       if (await db.collection('chatturns').countDocuments({ status: { $in: ['queued','processing'] } })) {
         throw Error('Wait for active chat requests to finish before the temporary PM2 restart.');
       }
       const info = processInfo(pm2Id);
       if (info.status !== 'online' || info.nodeOptions.includes('dateRecoveryQaHook')) throw Error('Expected an online backend without an existing QA preload.');
+      if (newChat) conversation = await createEmptyQaChat(db, conversation);
+      const conversationId = String(conversation._id);
       const installedNodeOptions = [info.nodeOptions, '--require=' + JSON.stringify(path.join(qa.ROOT, 'scripts/dateRecoveryQaHook.js'))].filter(Boolean).join(' ');
       const control = { version: 1, id: require('node:crypto').randomUUID(), enabled: true, conversationId, pm2Id,
         modelId: 'gpt-5.4', filename: qa.FILENAME, sourceChecksum: qa.SOURCE_SHA256,
@@ -93,6 +115,7 @@ async function main() {
       pm2(['restart', String(pm2Id), '--update-env'], { env: { NODE_OPTIONS: installedNodeOptions } });
       console.log('ARMED for this empty chat only, for one hour. Attach GPTiti_dates_input.xlsx and send the date request ONCE.');
       console.log('conversationId=' + conversationId + '\nEvidence: ' + qa.CONTROL);
+      console.log('Open this chat: https://gptiti.com/front/chats/' + conversationId);
       return;
     }
     const control = qa.readControl();
@@ -116,4 +139,4 @@ if (require.main === module) main().catch(error => {
   console.error(error.name?.startsWith('Mongo') ? 'MongoDB check failed; inspect the server connection locally.' : error.message);
   process.exitCode = 1;
 });
-module.exports = { report };
+module.exports = { report, createEmptyQaChat, validateProcessEntry };

@@ -14,19 +14,22 @@ O3=45322 (2024-01-31), P3=2024, Q3=1, R3=31. Preserve the source file unchanged.
 
 1. Deploy these scripts to the backend checkout on Ubuntu and run
    `npm run test:date-recovery`.
-2. In GPTiti create a new empty chat and select GPT-5.4. Copy the 24-character
-   conversation ID from `/front/chats/ID`. Do not send a request yet.
+2. Copy the 24-character ID of an existing chat belonging to the tester from
+   `/front/chats/ID`. The UI creates new chats only on the first send, so the
+   operator command below creates a separate empty QA chat for the same owner.
+   It does not copy history or modify the reference chat. Do not send a request yet.
 3. Wait until other queued/processing chat requests finish. The next step
    briefly restarts this PM2 backend, retaining its existing Node options.
 4. In tmux, from the backend root:
 
    ```bash
-   node scripts/dateRecoveryQa.js arm --conversation-id ID --pm2-id 1
+   node scripts/dateRecoveryQa.js arm --new-chat-from EXISTING_CHAT_ID --pm2-id 4
    set -o pipefail
    node scripts/dateRecoveryQa.js status --wait | tee /tmp/dates-recovery-report.json
    ```
 
-   Proceed only after `ARMED`. The second command waits up to ten minutes;
+   Proceed only after `ARMED` and open the new chat URL printed by the tool.
+   Select GPT-5.4 there. The second command waits up to ten minutes;
    it is an observer and does not send the chat request. The scope expires
    after one hour. Reattach to the same tmux session if SSH disconnects.
 5. In that exact empty chat, attach the original source and send ONCE:
@@ -52,7 +55,8 @@ O3=45322 (2024-01-31), P3=2024, Q3=1, R3=31. Preserve the source file unchanged.
 
 ## Mechanism and limits
 
-No application service is patched on disk. A temporary Node preload wraps the
+The target PM2 backend may run `server.js` directly or via `npm start`; other
+scripts and cluster mode are rejected. No application service is patched on disk. A temporary Node preload wraps the
 XLSX processing entry point in the PM2 backend. It matches the conversation,
 GPT-5.4 model, exact source checksum, XLSX adapter and result filename. Other
 jobs run normally. Worker threads do not install the wrapper.

@@ -34,3 +34,24 @@ test('external references and DTDs are refused before edits',async()=>{
  assert.throws(()=>engine.load(Buffer.alloc(0)),{fileError:'XLSX_FILE_LIMIT'});
  await assert.rejects(processXlsx.run(await dtd.generateAsync({type:'nodebuffer'}),'inspect',{}),{fileError:'XLSX_INVALID_DOCUMENT'});
 });
+
+test('inspects a prefix-qualified worksheet while keeping its edits disabled', async () => {
+ const input=require('node:fs').readFileSync(require('node:path').join(__dirname,'data/prefixed-locale.xlsx'));
+ const args={sheet:'Контроль',range:'A2:B3',where:null,offset:0,requestedBlanks:['B2','B3']};
+ const {inspection}=await processXlsx.run(input,'inspect',args);
+ assert.deepEqual(inspection.items.map(row=>row.cells.map(({cell,value})=>[cell,value])),[[['A2',3.5]]]);
+ assert.equal(inspection.requestedBlanksVerified,true);
+
+ const edit={sourceChecksum:inspection.checksum,selectionId:inspection.selection.id,expectedRows:1,
+  operations:[{column:'A',type:'multiply',value:2}]};
+ await assert.rejects(processXlsx.run(input,'chunks',edit,{selection:inspection.selection,
+  onChunk:()=>assert.fail('unsupported markup must be rejected before staging rows')}),{fileError:'XLSX_UNSUPPORTED'});
+
+ const zip=await require('jszip').loadAsync(input), part='xl/worksheets/sheet1.xml';
+ const xml=await zip.file(part).async('string');
+ // The detached row cannot assume that descendants use the same namespace.
+ zip.file(part,xml.replace('<x:v>3.5</x:v>','<x:v xmlns:x="urn:other">3.5</x:v>'));
+ const mixed=await zip.generateAsync({type:'nodebuffer'});
+ assert.notDeepEqual(mixed,input);
+ await assert.rejects(processXlsx.run(mixed,'inspect',args),{fileError:'XLSX_UNSUPPORTED'});
+});

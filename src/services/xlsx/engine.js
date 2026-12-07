@@ -28,15 +28,32 @@ function booleanProperty(node,name,fallback) {
  if(value==='0'||value==='false')return false;
  bad();
 }
-function load(buffer){
+function load(buffer) {
+ return loadPackage(buffer, false);
+}
+function inspectBuffer(buffer, args) {
+ const book=loadPackage(buffer, true);
+ const result=inspect(book, args);
+ if(book.prefixedWorksheets) result.editRestriction='XLSX_UNSUPPORTED';
+ return result;
+}
+function loadPackage(buffer, inspectionOnly){
  if(!Buffer.isBuffer(buffer)||!buffer.length||buffer.length>L.inputBytes)throw fail('XLSX_FILE_LIMIT');
  const parts=require('../files/officeInputZip')(buffer,{all:true,maxExpanded:L.expandedBytes,maxPart:L.partBytes,maxEntries:L.entries});
- const rels=new Map(),namespaces=new Map();
+ const rels=new Map(),namespaces=new Map(),prefixedSheets=new Map();
  for(const [name,b]of parts){
   if(/_xmlsignatures|vbaProject|calcChain\.xml$/i.test(name)&&!name.endsWith('calcChain.xml'))throw fail('XLSX_UNSUPPORTED');
   if(!/\.(xml|rels)$/.test(name))continue;
   // Validate every XML part, and disallow active external relationships.
-  parse(xmlOf(parts,name),{open:n=>{
+  let sheetPrefix;
+  parse(xmlOf(parts,name),{open:(n,start,end,depth)=>{
+   if(depth===1 && n.uri===NS && n.local==='worksheet' && n.prefix) {
+    sheetPrefix=n.prefix;
+    prefixedSheets.set(name,true);
+   }
+   // Writers splice unprefixed tags. A qualified sheet is readable when its
+   // row fragments use the same SpreadsheetML prefix inherited from the root.
+   if(sheetPrefix && (n.uri!==NS || n.prefix!==sheetPrefix)) prefixedSheets.set(name,false);
    if(n.local==='worksheet'&&n.uri===NS)for(const [prefix,uri] of Object.entries(n.ns)){if(!prefix)continue;if(namespaces.has(prefix)&&namespaces.get(prefix)!==uri)throw fail('XLSX_UNSUPPORTED');namespaces.set(prefix,uri);}
    if(name.endsWith('.rels')&&n.local==='Relationship'){
     if(n.uri!==REL||attr(n,'TargetMode')==='External'||!attr(n,'Id')||!attr(n,'Target')||!attr(n,'Type'))throw fail('XLSX_UNSUPPORTED');
@@ -62,6 +79,7 @@ function load(buffer){
   if(n.local==='sheet'&&n.uri===NS){
   const name=attr(n,'name'),id=Object.values(n.attributes).find(a=>a.local==='id'&&a.uri==='http://schemas.openxmlformats.org/officeDocument/2006/relationships')?.value;
   const rel=rels.get(id);if(!name||sheets.some(s=>s.name===name)||!rel?.type.endsWith('/worksheet')||!parts.has(rel.path))throw fail('XLSX_UNSUPPORTED');
+  if(prefixedSheets.has(rel.path) && (!inspectionOnly || !prefixedSheets.get(rel.path)))throw fail('XLSX_UNSUPPORTED');
   sheets.push({name,path:rel.path});
  }}});if(!sheets.length||sheets.length>256)throw fail('XLSX_RESOURCE_LIMIT');
  const formats=new Map([[1,'0'],[2,'0.00'],[3,'#,##0'],[4,'#,##0.00'],[9,'0%'],[10,'0.00%']]),styles=[];
@@ -71,7 +89,7 @@ function load(buffer){
   open:n=>{if(n.uri!==NS)return;if(n.local==='si'){inside=true;text='';}if(n.local==='rPh')phonetic++;if(n.local==='t'&&inside&&!phonetic)capture=true;},
   text:t=>{if(capture)text+=t;},close:n=>{const local=n.split(':').at(-1);if(local==='t')capture=false;if(local==='rPh')phonetic--;if(local==='si'){if(text.length>32767)throw fail('XLSX_RESOURCE_LIMIT');strings.push(decode(text));inside=false;}}
  });}
- return {parts,sheets,strings,styles,date1904:date1904??false,precisionAsDisplayed:fullPrecision===false,rowNamespaces:[...namespaces].map(([p,u])=>`xmlns:${p}="${escape(u)}"`).join(" "),checksum:hash(buffer)};
+ return {parts,sheets,strings,styles,prefixedWorksheets:sheets.some(s=>prefixedSheets.has(s.path)),date1904:date1904??false,precisionAsDisplayed:fullPrecision===false,rowNamespaces:[...namespaces].map(([p,u])=>`xmlns:${p}="${escape(u)}"`).join(" "),checksum:hash(buffer)};
 }
 function sheetData(book,name,{indexFormulas=false,readShared=false}={}){
  const sheet=book.sheets.find(s=>s.name===name);if(!sheet)throw fail('XLSX_SHEET_NOT_FOUND');
@@ -81,8 +99,8 @@ function sheetData(book,name,{indexFormulas=false,readShared=false}={}){
  let cellRef, cellColumn, master, formulaCount=0, bounds;
  parse(xml,{open:(n,start,end,depth)=>{
   if(n.uri!==NS)return;
+  if(depth!==1&&n.local==='worksheet'&&n.prefix)throw fail('XLSX_UNSUPPORTED');
   if(depth===2&&n.local==='autoFilter')autoFilterRef=attr(n,'ref')||null;
-  if(n.local==='worksheet'&&n.prefix)throw fail('XLSX_UNSUPPORTED');
   if(n.local==='dimension')dimension=attr(n,'ref');
   if(n.local==='mergeCell')merges.push(policy.range(attr(n,'ref')));
   if(n.local==='f'&&attr(n,'ref'))formulaRanges.push(policy.range(attr(n,'ref')));
@@ -412,4 +430,4 @@ function removeCalcChain(parts){
  if(removed.size)removeElements(typesFile,n=>n.local==='Override'&&removed.has(attr(n,'PartName')));
  return removed.size;
 }
-module.exports={parse,xmlOf,writeVerified,removeCalcChain,escape,encodeCellText,load,inspect,prepare,chunks,assemble,hash,cells,sheetData,selection};
+module.exports={parse,xmlOf,writeVerified,removeCalcChain,escape,encodeCellText,load,inspectBuffer,inspect,prepare,chunks,assemble,hash,cells,sheetData,selection};

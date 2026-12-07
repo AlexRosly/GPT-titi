@@ -19,7 +19,9 @@ let ack;
 parentPort.on('message',m=>{if(m.type==='ack'&&ack){const resolve=ack;ack=null;resolve();}});
 (async()=>{
  const find=workerData.selection?.find ?? workerData.args.find ?? null;
- const book=engine.load(Buffer.from(workerData.buffer),find);
+ const buffer=Buffer.from(workerData.buffer);
+ if(workerData.action==='inspect' && workerData.adapter==='xlsx-v1') return {inspection:engine.inspectBuffer(buffer,workerData.args)};
+ const book=engine.load(buffer,find);
  if(workerData.action==='inspect')return {inspection:engine.inspect(book,batch?find:workerData.args)};
  if(workerData.action==='assemble')return engine.assemble(book,workerData.args,workerData.selection,workerData.records);
  if(workerData.action!=='chunks')throw Error('Unknown adapter action');

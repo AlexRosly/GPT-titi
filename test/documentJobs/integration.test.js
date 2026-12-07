@@ -148,17 +148,29 @@ for (const item of transportCases) {
    assert.equal(ctx.calls(),2);
  });
 }
-test('unsupported localized formula is refused before reservation or attachment',opts,async()=>{
+for (const layout of ['default','prefixed']) test('unsupported localized formula is refused before reservation or attachment ('+layout+')',opts,async()=>{
   const modelId='date-guard-'+crypto.randomUUID();
   const user=await models.User.create({email:modelId+'@example.test',name:'Formula guard',status:'active',appTokens:100000});
   await models.ChatModels.create({modelId,enabled:true,inputPerM:.1,outputPerM:.2});
   const chat=await models.ChatConversation.create({user:user.id,modelId});
-  const fixture=new (require('exceljs').Workbook)();fixture.addWorksheet('Дані').getCell('A2').value=3.5;
-  const source=Buffer.from(await fixture.xlsx.writeBuffer());
-  const original=await store.create({user:user.id,name:'source.xlsx',mimetype:require('../../src/services/files/office').mimes.xlsx,buffer:source});
-  const message='У прикріпленій книзі на аркуші «Дані» зміни клітинки B2:B3. У B2 запиши =SUMME(A2; 1,5), B3 залиш порожньою. Поверни файл під назвою output.xlsx.';
+  let source, message, filename;
+  if (layout==='prefixed') {
+    source=require('node:fs').readFileSync(require('node:path').join(__dirname,'../xlsx/data/prefixed-locale.xlsx'));
+    filename='GPTiti_locale_input.xlsx';
+    message='На аркуші «Контроль» запиши в B2 формулу =SUMME(A2; 1,5). Залиш B3 порожньою. Інші клітинки не змінюй. Поверни файл під назвою GPTiti_locale_test.xlsx.';
+  } else {
+    const fixture=new (require('exceljs').Workbook)();fixture.addWorksheet('Дані').getCell('A2').value=3.5;
+    source=Buffer.from(await fixture.xlsx.writeBuffer());
+    filename='source.xlsx';
+    message='У прикріпленій книзі на аркуші «Дані» зміни клітинки B2:B3. У B2 запиши =SUMME(A2; 1,5), B3 залиш порожньою. Поверни файл під назвою output.xlsx.';
+  }
+  const original=await store.create({user:user.id,name:filename,mimetype:require('../../src/services/files/office').mimes.xlsx,buffer:source});
   const payload={clientMessageId:crypto.randomUUID(),conversationId:chat.id,modelId,message,files:[{fileId:original.id,storage:'private'}]};
   await assert.rejects(accept({userId:user.id,payload}), e=>e.protocolError?.code==='XLSX_FORMULA_LOCALE_UNSUPPORTED' && /формул/iu.test(e.protocolError.message));
+  if (layout==='prefixed') {
+    const writable={...payload,clientMessageId:crypto.randomUUID(),message:message.replace('=SUMME(A2; 1,5)','=SUM(A2,1.5)')};
+    await assert.rejects(accept({userId:user.id,payload:writable}),e=>e.fileError==='XLSX_UNSUPPORTED');
+  }
   assert.equal(await models.ChatTurn.countDocuments({conversation:chat.id}),0);
   assert.equal((await models.User.findById(user.id)).reservedAppTokens,0);
   assert.equal(await File.countDocuments({user:user.id}),1);

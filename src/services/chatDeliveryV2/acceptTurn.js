@@ -99,8 +99,9 @@ const acceptTurn = async ({ userId, payload }) => {
         if (duplicate.requestHash !== requestHash) throw protocolError("IDEMPOTENCY_CONFLICT");
         return { turn: duplicate, disposition: "duplicate" };
       }
+      const readOnlyXlsx = new Set();
       const canonicalFiles = (require("../files/config").enabled() || files.some(f => f?.storage === "private"))
-        ? await require("../files/messages").resolve(userId, files, session, model) : files;
+        ? await require("../files/messages").resolve(userId, files, session, model, readOnlyXlsx) : files;
       const textContext = require("../files/textContext");
       const prior = (await textContext.prior(userId, conversationId, session)).reverse();
       const sourceCopy = require('../xlsx/sourceCopy');
@@ -110,8 +111,15 @@ const acceptTurn = async ({ userId, payload }) => {
       if (xlsxEditPlan) {
         const request = {message, xlsxEditPlan};
         const reason = require('../xlsx/explicitFormulaEdit').guardReason(request);
-        if (reason) throw protocolError(reason, sourceCopy.unverified(request, reason).assistantText);
+        // Only the selected, inspected workbook may defer its layout refusal to a
+        // more specific locale refusal. Neither path may admit a turn or reserve tokens.
+        const localeRefusal = reason==='XLSX_FORMULA_LOCALE_UNSUPPORTED'
+          && readOnlyXlsx.size===1 && readOnlyXlsx.has(String(xlsxEditPlan.sourceFileId));
+        if (reason && (!readOnlyXlsx.size || localeRefusal)) {
+          throw protocolError(reason, sourceCopy.unverified(request, reason).assistantText);
+        }
       }
+      if (readOnlyXlsx.size) throw require("../files/validation").fail("XLSX_UNSUPPORTED");
       const textBudget = await textContext.estimate(userId, [...prior, { role: "user", content: message, attachments: canonicalFiles }], model, session);
       const exact = require("../files/exactTranscription");
       const exactBytes = !outputFile && exact.potential([...prior, { role: "user", attachments: canonicalFiles }], model) ? exact.reserveBytes : 0;

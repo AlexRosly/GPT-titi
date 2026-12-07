@@ -4,7 +4,7 @@ const config = require('./config');
 const inputReader = require('./inputReader');
 const { fail } = require('./validation');
 const privateFile = (f) => f?.storage === 'private';
-const resolve = async (user, files, session, model) => {
+const resolve = async (user, files, session, model, readOnlyXlsx) => {
   if (!Array.isArray(files) || files.length > config.maxAttachments) throw fail('INVALID_ATTACHMENTS');
   const out = [];
   let totalBytes = 0;
@@ -18,7 +18,7 @@ const resolve = async (user, files, session, model) => {
     const file = await store.owned(user, id, { session });
     totalBytes += file.size;
     if (totalBytes > config.maxBytes()) throw fail("ATTACHMENTS_TOO_LARGE", 413);
-    if (inputReader.supported(file, model)) await inputReader.readPart(user, file, { session, model });
+    if (inputReader.supported(file, model)) await inputReader.readPart(user, file, { session, model, readOnlyXlsx });
     else if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.mimetype)) throw fail('DOCUMENT_PROCESSING_NOT_ENABLED', 415);
     await File.updateOne({ _id: file._id, status: 'ready' }, { $set: { expiresAt: null, retention: 'library' } }, { session });
     out.push({ ...store.dto(file), expiresAt: null, retention: 'library', storage: 'private' });

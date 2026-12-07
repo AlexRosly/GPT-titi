@@ -91,15 +91,16 @@ const transportCases = [
   {apiMode:'chat_completions',lang:'mixed',expectedLanguage:'uk',summary:/перевір/iu},
   {apiMode:'responses',lang:'uk',expectedLanguage:'uk',summary:/перевір/iu},
   {apiMode:'chat_completions',lang:'uk',suffix:' Відповідай англійською.',expectedLanguage:'en',summary:/verified/i},
+  {apiMode:'chat_completions',lang:'uk',label:'uk multiline',message:dateCases.explicitMultiline,expectedLanguage:'en',summary:/verified/i},
 ];
 for (const item of transportCases) {
- test(`${item.apiMode} persists ${item.expectedLanguage} summary on resumed multilingual date edit (${item.lang})`,opts,async t=>{
+ test(`${item.apiMode} persists ${item.expectedLanguage} summary on resumed multilingual date edit (${item.label || item.lang})`,opts,async t=>{
    const {Workbook}=require('exceljs');
    const fixture=new Workbook(),target=fixture.addWorksheet(dateCases.sheet);
    target.getCell('B2').value=3;target.getCell('B3').value=2;
    const source=Buffer.from(await fixture.xlsx.writeBuffer());
    const operations=Object.entries(dateCases.expected).map(([range,[formula]])=>({type:'set_formula',range,formula:'='+formula}));
-   const request = item.prior ? dateCases.requests.en.replace('attached workbook','previous workbook') : dateCases.requests[item.lang];
+   const request = item.message || (item.prior ? dateCases.requests.en.replace('attached workbook','previous workbook') : dateCases.requests[item.lang]);
    const ctx=await setup(t,item.apiMode,null,{document:{input:source,sheet:dateCases.sheet,range:'O2:R3',operations,
      message:request+(item.suffix || ''),prior:item.prior}});
    assert.equal(ctx.turn.xlsxEditPlan.sourceFileId,ctx.original.id);

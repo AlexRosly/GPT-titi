@@ -36,6 +36,12 @@ O3=45322 (2024-01-31), P3=2024, Q3=1, R3=31. Preserve the source file unchanged.
 
    > У прикріпленій книзі на аркуші «Копія листопада» зміни клітинки O2:R3. У O2 запиши =DATE(2024,B2,0), у P2 запиши =YEAR(O2), у Q2 запиши =MONTH(O2), у R2 запиши =DAY(O2). У рядку 3 змісти відносні посилання на один рядок вниз. Поверни файл під назвою GPTiti_dates_test.xlsx. Відповідай англійською.
 
+   The explicit eight-line variant from `test/xlsx/multilingualDateCases.js`
+   (`explicitMultiline`) is also supported, including the final instruction
+   `Решту книги залиш без змін`. Line breaks between recognized assignments
+   separate instructions; quoted text and wrapped formula expressions are not
+   split. Unknown additional instructions still require clarification.
+
 6. Expect JSON with `passed:true`, equal checkpoint/resume job IDs and cursors,
    a positive checkpoint cursor/chunk count, `jobStatus:ready`,
    `turnStatus:completed`, `billingCount:1`, `attachmentCount:1`,
@@ -52,6 +58,10 @@ O3=45322 (2024-01-31), P3=2024, Q3=1, R3=31. Preserve the source file unchanged.
    This restores the saved Node options and briefly restarts the backend.
    Evidence remains in `backups/date-recovery/active.json` (ignored by Git).
    Do not run `pm2 save` while the temporary preload is installed.
+
+If the run completed with a clarification instead of an XLSX, do not claim a
+recovery pass. After deploying a parser fix, run `disarm`, then arm a fresh QA
+chat with `--new-chat-from` and send the request once in the newly printed URL.
 
 ## Mechanism and limits
 

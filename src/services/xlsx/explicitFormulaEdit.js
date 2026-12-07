@@ -50,6 +50,9 @@ function parse(message,filename) {
       continue;
     }
     if(step?.preserve) { preserved.push(step.preserve); continue; }
+    // Permission remains exactly the explicit targets; a request to preserve
+    // everything else adds no write operations and no extra target cells.
+    if(step?.preserveRest) continue;
     if(step?.shift && operations.length && operations.every(op=>extendColumn(op,step.shift))) continue;
     const sourceRow=/^Формули\s+наведено\s+для\s+рядка\s+(\d+)$/iu.exec(part);
     if(sourceRow && operations.length && operations.every(op=>policy.range(op.range).r1===Number(sourceRow[1]))) continue;

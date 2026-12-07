@@ -84,3 +84,30 @@ test('the write boundary uses the request even if the caller supplies no precomp
   const t=turn('On sheet “Дані”, in B2 enter =A2. Leave B3 unchanged.');
   assert.throws(()=>explicit.bind(t,undefined,{operations:[operation('B3','=1')]},selected),/XLSX_INVALID_RANGE/);
 });
+
+test('newlines separate exact writes while quoted instruction-like text supplies no extra write permission',()=>{
+  const formula='=VLOOKUP("In C3 enter =0",$A$2:$D$3,3,0)';
+  const message='On sheet “Дані”, change cells B2:C3.\nIn B2 enter '+formula+'\n'+
+    'In C2 enter =A2+1\nLeave B3 unchanged\nKeep the rest of the workbook unchanged. Return the file named copy.xlsx.';
+  const t=turn(message,'copy.xlsx'),plan=explicit.intent(t);
+  assert.equal(explicit.guardReason(t),null);
+  assert.deepEqual(plan.operations,[operation('B2',formula),operation('C2','=A2+1')]);
+  assert.throws(()=>explicit.bind(t,plan,{operations:[operation('B3','=0')]},selected),/XLSX_INVALID_RANGE/);
+  assert.throws(()=>explicit.bind(t,plan,{operations:[operation('C3','=0')]},selected),/XLSX_INVALID_RANGE/);
+});
+
+test('clause splitting preserves wrapped expressions, embedded newlines in literals and blank lines',()=>{
+  const {clauses}=require('../../src/services/xlsx/formulaRequest');
+  const first='In B2 enter =VLOOKUP("In C3 enter =0\nLeave B3 unchanged",$A$2:$D$3,3,0)';
+  const second='In C2 enter =SUM(\nA2,\n1.5)\n+1';
+  assert.deepEqual(clauses(first+'\r\n\r\n'+second+'\n\nLeave B3 unchanged'),[first,second,'Leave B3 unchanged']);
+});
+
+test('unknown or conflicting prose after a newline is never discarded as a preservation directive',()=>{
+  for(const tail of ['Also write a formula somewhere else','Keep the rest of the workbook unchanged and delete column A',
+    'Решту книги залиш без змін і видали аркуш','Leave B2 unchanged']) {
+    const t=turn('On sheet “Дані”, change cells B2:C3.\nIn B2 enter =A2\nIn C2 enter =B2\n'+tail+'.');
+    assert.equal(explicit.intent(t),undefined,tail);
+    assert.equal(explicit.guardReason(t),'XLSX_FORMULA_SCOPE_REQUIRED',tail);
+  }
+});

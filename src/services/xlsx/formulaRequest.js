@@ -86,6 +86,16 @@ function clauses(text) {
     } else if(ch==='"' || ch==="'") quote=ch;
     else if(ch==='(') depth++;
     else if(ch===')') { if(--depth<0) return []; }
+    else if(!depth && (ch==='\n' || ch==='\r')) {
+      const current=text.slice(start,i).trim(), rest=text.slice(i+1).trimStart();
+      const firstLine=rest.split(/\r?\n/u,1)[0].replace(/[.;]$/u,'').trim();
+      // Separate explicit instructions, never a wrapped expression or quoted
+      // literal. Unknown prose stays in the clause and still fails closed.
+      if(instruction(current) && (instruction(firstLine) || instruction(rest))) {
+        parts.push(current);
+        start=i+1;
+      }
+    }
     else if(!depth && ch===',' && /^in\s+row\s+\d+$/iu.test(text.slice(start,i).trim())) continue;
     else if(!depth && (ch==='.' || ch===',' || ch==='،' || ch===';' || ch==='؛') && /\s/u.test(text[i+1]||'')) {
       parts.push(text.slice(start,i).trim());
@@ -143,6 +153,10 @@ const preserveRules=[
   '(?:pozostaw|zostaw) (?:komórkę )?@cell bez zmian','(?:lasse?|belasse) (?:die zelle )?@cell unverändert',
   'اترك (?:الخلية )?@cell دون تغيير',
 ].map(statement);
+const preserveRestRules=[
+  'решту книги залиш без змін',
+  '(?:leave|keep) (?:the )?rest of the workbook unchanged',
+].map(rule=>pattern('^'+rule+'$'));
 const shifts=[
   '[ув] рядку (\\d+) змісти відносні посилання на один рядок вниз',
   'in row (\\d+),? shift (?:the )?relative references down one row',
@@ -158,6 +172,7 @@ function matchValue(rules,part) {
   }
 }
 function instruction(part) {
+  if(preserveRestRules.some(rule=>rule.test(part))) return {preserveRest:true};
   const op=assignment(part);
   if(op) return {op};
   const blank=matchValue(blankRules,part);

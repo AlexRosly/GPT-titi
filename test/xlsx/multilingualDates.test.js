@@ -6,7 +6,7 @@ const explicit = require('../../src/services/xlsx/explicitFormulaEdit');
 const policy = require('../../src/services/xlsx/policy');
 const {chooseSource} = require('../../src/services/xlsx/sourceCopy');
 
-const {requests,expected,sheet,filename} = require('./multilingualDateCases');
+const {requests,expected,sheet,filename,explicitMultiline} = require('./multilingualDateCases');
 const fileId = '1234567890abcdef12345678';
 const attachment = {storage:'private', fileId, originalName:'input.xlsx'};
 
@@ -82,6 +82,24 @@ for (const [language,message] of Object.entries(requests)) {
     assert.equal(engine.hash(bytes),book.checksum);
   });
 }
+
+test('the exact multiline live date request writes all eight formulas and preserves the remaining workbook', async () => {
+  const bytes = await fixture(), book = engine.load(bytes), before = snapshot(book);
+  const turn = request(book,explicitMultiline), plan = explicit.intent(turn);
+  assert.equal(explicit.guardReason(turn),null);
+  assert.equal(plan?.target,'O2:R3');assert.equal(plan?.sheet,sheet);
+  assert.deepEqual(plan.operations,Object.entries(expected).map(([range,[formula]])=>({type:'set_formula',range,formula:'='+formula})));
+  assert.equal(require('../../src/services/documentJobs/responseLanguage').replyLanguage(explicitMultiline),'en');
+  const selection = inspect(book,turn,plan.target);
+  const {buffer,report} = await write(book,turn,selection,plan.operations);
+  assert.deepEqual([report.formulaTargets,report.verifiedFormulas,report.changed],[8,8,8]);
+  const after = snapshot(engine.load(buffer));
+  for (const [address,xml] of before) assert.equal(after.get(address),xml,address);
+  assert.deepEqual([...after.keys()].filter(k=>!before.has(k)).sort(),Object.keys(expected).map(address=>sheet+'!'+address).sort());
+  const copy = new ExcelJS.Workbook();await copy.xlsx.load(buffer);
+  for(const [address,[formula,result]] of Object.entries(expected))assert.deepEqual(copy.getWorksheet(sheet).getCell(address).value,{formula,result},address);
+  assert.equal(engine.hash(bytes),book.checksum);
+});
 
 const protectedEdits = {
   uk:'У B2 запиши =A2. B3 залиш без змін',

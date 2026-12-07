@@ -1,5 +1,18 @@
 const sheet = 'Копія листопада';
 const filename = 'GPTiti_dates_test.xlsx';
+const explicitMultiline = `У прикріпленій книзі на аркуші «Копія листопада» зміни клітинки O2:R3.
+
+У O2 запиши =DATE(2024,B2,0)
+У P2 запиши =YEAR(O2)
+У Q2 запиши =MONTH(O2)
+У R2 запиши =DAY(O2)
+
+У O3 запиши =DATE(2024,B3,0)
+У P3 запиши =YEAR(O3)
+У Q3 запиши =MONTH(O3)
+У R3 запиши =DAY(O3)
+
+Решту книги залиш без змін. Поверни файл під назвою GPTiti_dates_test.xlsx. Відповідай англійською.`;
 const requests = {
   uk: "У прикріпленій книзі на аркуші «Копія листопада» зміни клітинки O2:R3. У O2 запиши =DATE(2024,B2,0), у P2 запиши =YEAR(O2), у Q2 запиши =MONTH(O2), у R2 запиши =DAY(O2). У рядку 3 змісти відносні посилання на один рядок вниз. Поверни файл під назвою GPTiti_dates_test.xlsx.",
   en: "In the attached workbook, on the sheet “Копія листопада”, change cells O2:R3. In O2 enter =DATE(2024,B2,0), in P2 enter =YEAR(O2), in Q2 enter =MONTH(O2), in R2 enter =DAY(O2). In row 3 shift the relative references down one row. Return the file named GPTiti_dates_test.xlsx.",
@@ -14,4 +27,4 @@ const expected = {
   O3:['DATE(2024,B3,0)',45322], P3:['YEAR(O3)',2024], Q3:['MONTH(O3)',1], R3:['DAY(O3)',31],
 };
 
-module.exports = {requests,expected,sheet,filename};
+module.exports = {requests,expected,sheet,filename,explicitMultiline};

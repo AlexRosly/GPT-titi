@@ -1,0 +1,8 @@
+{
+  "uk": "У прикріпленому PDF на сторінці 2 у рядку «QA-202» у колонці «Сума, грн» заміни «760,18» на «7606,18». Зміни тільки цю клітинку. Поверни копію з назвою QA_PDF_number_result.pdf.",
+  "en": "In the attached PDF, on page 2, in row “QA-202”, in column “Сума, грн”, replace “760,18” with “7606,18”. Change only this cell. Return the edited copy as QA_PDF_number_result.pdf.",
+  "pl": "W załączonym pliku PDF na stronie 2 w wierszu „QA-202” w kolumnie „Сума, грн” zamień „760,18” na „7606,18”. Zmień tylko tę komórkę. Zwróć kopię pod nazwą QA_PDF_number_result.pdf.",
+  "de": "In der angehängten PDF-Datei, auf Seite 2, in der Zeile „QA-202“, in der Spalte „Сума, грн“, ersetze „760,18“ durch „7606,18“. Ändere nur diese Zelle. Gib die bearbeitete Kopie unter dem Namen QA_PDF_number_result.pdf zurück.",
+  "ar": "في ملف PDF المرفق، في الصفحة ٢، في الصف «QA-202»، في العمود «Сума, грн»، استبدل «760,18» بـ«7606,18». عدّل هذه الخلية فقط. أعد النسخة المعدلة باسم QA_PDF_number_result.pdf.",
+  "mixed": "У прикріпленому PDF на сторінці 2, у рядку «QA-202», in column “Сума, грн”, replace “760,18” with “7606,18”. Зміни лише цю клітинку. Поверни копію з назвою QA_PDF_number_result.pdf."
+}

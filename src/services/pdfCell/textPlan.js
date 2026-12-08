@@ -86,4 +86,4 @@ function parseText(message, fileId, source) {
   return {profile,fileId,filename,text:{scope,changes}};
 }
 
-module.exports = {profile, maxEdits, parseText};
+module.exports = {profile, maxEdits, parseText, defaultName};

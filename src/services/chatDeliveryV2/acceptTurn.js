@@ -120,6 +120,11 @@ const acceptTurn = async ({ userId, payload }) => {
         }
       }
       if (readOnlyXlsx.size) throw require("../files/validation").fail("XLSX_UNSUPPORTED");
+      const pdf = require('../pdfCell');
+      const pdfCellPlan = !xlsxEditPlan && !webPlan ? pdf.plan(message, canonicalFiles, model, prior, outputFile) : null;
+      if (pdfCellPlan?.cellVerification === 2 && pdfCellPlan.error) {
+        throw protocolError(pdfCellPlan.error, pdf.failureText({pdfCellPlan}, pdfCellPlan.error));
+      }
       const textBudget = await textContext.estimate(userId, [...prior, { role: "user", content: message, attachments: canonicalFiles }], model, session);
       const exact = require("../files/exactTranscription");
       const exactBytes = !outputFile && exact.potential([...prior, { role: "user", attachments: canonicalFiles }], model) ? exact.reserveBytes : 0;
@@ -152,7 +157,7 @@ const acceptTurn = async ({ userId, payload }) => {
           message,
           files: canonicalFiles,
           xlsxEditPlan,
-          pdfCellPlan: !xlsxEditPlan && !webPlan && !outputFile ? require('../pdfCell').plan(message, canonicalFiles, model) : null,
+          pdfCellPlan,
           docxQualityPlan: !xlsxEditPlan && !webPlan && !outputFile && require('../docx/policy').enabled(model)
             ? require('../docx/signatureQuality').plan(message, canonicalFiles, prior) : null,
           outputFile: resume?.outputFile || outputFile,

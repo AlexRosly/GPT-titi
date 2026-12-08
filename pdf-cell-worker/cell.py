@@ -8,12 +8,13 @@ import io
 import json
 import math
 import re
+import unicodedata
 
 import pdfplumber
 import pypdfium2 as pdfium
 from PIL import ImageChops
 from pypdf import PdfReader, PdfWriter
-from pypdf.generic import ArrayObject, ByteStringObject, TextStringObject
+from pypdf.generic import ArrayObject, ByteStringObject, FloatObject, TextStringObject
 
 
 class Rejected(ValueError):
@@ -44,7 +45,22 @@ def open_source(data):
 
 
 def tables_on(page):
-    return [(table, table.extract()) for table in page.find_tables()]
+    result = []
+    for table in page.find_tables():
+        values = table.extract()
+        # Only alphabetic Arabic labels need right-to-left spatial reading.
+        # Never reverse a numeric value, an ASCII row key, or a mixed-script run.
+        rtl = [(i, j) for i, row in enumerate(values) for j, text in enumerate(row)
+               if text and all(ch.isspace() or unicodedata.bidirectional(ch) in ('AL', 'NSM')
+                               for ch in text)]
+        if rtl:
+            logical = table.extract(char_dir='rtl', char_dir_render='ltr')
+            for i, j in rtl:
+                values[i][j] = ''.join(unicodedata.normalize('NFKC', ch)
+                    if 0xfb50 <= ord(ch) <= 0xfdff or 0xfe70 <= ord(ch) <= 0xfeff else ch
+                    for ch in logical[i][j])
+        result.append((table, values))
+    return result
 
 
 def locate(page, row_key, column, old, *, tables=None):
@@ -52,14 +68,20 @@ def locate(page, row_key, column, old, *, tables=None):
         tables = tables_on(page)
     matches = []
     for table, values in tables:
-        if not values or column not in values[0]:
+        if not values or len(values[0]) < 2:
             continue
-        require(values[0].count(column) == 1, 'PDF_CELL_AMBIGUOUS')
-        col = values[0].index(column)
-        require(col > 0, 'PDF_CELL_UNSUPPORTED')
-        for i, row in enumerate(values[1:], 1):
-            if row[0] == row_key:
-                matches.append((table.rows[i].cells[col], row[col]))
+        header = values[0]
+        if column not in header:
+            continue
+        require(header.count(column) == 1, 'PDF_CELL_AMBIGUOUS')
+        col = header.index(column)
+        for row, geometry in zip(values[1:], table.rows[1:]):
+            # The row key can be at either physical edge of a mirrored table.
+            keys = [k for k in (0, len(row) - 1) if k != col
+                    and row[k] == row_key]
+            require(len(keys) < 2, 'PDF_CELL_AMBIGUOUS')
+            if keys:
+                matches.append((geometry.cells[col], row[col]))
     require(len(matches) == 1, 'PDF_CELL_AMBIGUOUS' if matches else 'PDF_CELL_NOT_FOUND')
     bbox, value = matches[0]
     require(bbox is not None and value == old, 'PDF_CELL_VALUE_MISMATCH')
@@ -118,26 +140,59 @@ def write_pdf(writer):
     return data.getvalue()
 
 
-def target_operator(reader, index, box, old):
-    stream = reader.pages[index].get_contents()
-    require(stream is not None, 'PDF_CELL_UNSUPPORTED')
-    ids = []
-    old_bytes = old.encode('ascii')
-    for i, (args, operator) in enumerate(stream.operations):
-        operand = slot(args, operator)
-        if operand is not None and source_bytes(operand[0]) == old_bytes:
-            ids.append(i)
-    require(1 <= len(ids) <= 4096, 'PDF_CELL_UNSUPPORTED')
-    # Temporary probes associate a text-showing operation with the selected physical cell.
-    # They are never published. Every probe is made from the original page.
-    while len(ids) > 1:
-        mid = len(ids) // 2
-        probe = rewritten(reader, index, ids[:mid], b'', only_page=True)
-        with pdfplumber.open(io.BytesIO(probe)) as doc:
-            found = target_text(doc.pages[0], box)
-            require(found in ('', old), 'PDF_CELL_UNSUPPORTED')
-            ids = ids[:mid] if found == '' else ids[mid:]
-    return ids[0]
+def anchor(box, left, right):
+    left_gap, right_gap = left - box[0], box[2] - right
+    if abs(left_gap - right_gap) <= 1:
+        return 0.5
+    return 1 if right_gap < left_gap else 0
+
+
+def number_operation(runs, height, box, change):
+    from text_edit import encode_font
+    # Use the existing document font and its actual character map. The editor
+    # accepts a complete horizontal number in one text-showing instruction.
+    hits = []
+    for run, index in runs.items():
+        selected = [c for c in run.chars if box[0] < (c.x0+c.x1)/2 < box[2] and
+                    box[1] < height-(c.y0+c.y1)/2 < box[3]]
+        if selected:
+            hits.append((index, run, selected))
+    require(len(hits) == 1, 'PDF_CELL_UNSUPPORTED')
+    index, run, chars = hits[0]
+    require(chars == run.chars and ''.join(c.get_text() for c in chars) == change.old
+            and all(a.x0 < b.x0 and a.matrix[5] == b.matrix[5] for a, b in zip(chars, chars[1:])),
+            'PDF_CELL_UNSUPPORTED')
+    strings = [i for i, item in enumerate(run.content) if isinstance(item, bytes) and item]
+    require(strings, 'PDF_CELL_UNSUPPORTED')
+    # Retain positioning already present in a TJ, including copies previously edited.
+    leading = sum(n for n in run.content[:strings[0]] if isinstance(n, (int, float)))
+    trailing = sum(n for n in run.content[strings[-1]+1:] if isinstance(n, (int, float)))
+    first = chars[0]
+    require(run.mode == 0 and first.matrix[1:3] == (0, 0) and first.matrix[3] > 0
+            and first.matrix[0] > 0 and run.size > 0 and run.scaling > 0
+            and not run.font.is_vertical(), 'PDF_CELL_STYLE')
+    encoding = encode_font(run.font, chars)
+    require(all(c in encoding for c in change.new), 'PDF_CELL_GLYPH')
+    scale = first.matrix[0] * run.size * run.scaling
+    tracking = first.matrix[0] * run.scaling * run.spacing
+    def width(cids):
+        return sum(run.font.char_width(cid) for cid in cids) * scale + (len(cids) - 1) * tracking
+    old_width = chars[-1].x1 - first.x0
+    codes = [encoding[ch] for ch in change.new]
+    delta = width([cid for cid, _ in codes]) - old_width
+    shift = -delta * anchor(box, first.x0, chars[-1].x1)
+    require(box[0]+1 <= first.x0 + shift and chars[-1].x1 + shift + delta <= box[2]-1, 'PDF_CELL_FIT')
+    # TJ displacements are in thousandths of a text-space unit. Compensate
+    # at the end so following operations retain their original text cursor.
+    parts = ArrayObject()
+    leading -= shift * 1000 / scale
+    if leading:
+        parts.append(FloatObject(leading))
+    parts.append(ByteStringObject(b''.join(code for _, code in codes)))
+    trailing += (shift + delta) * 1000 / scale
+    if trailing:
+        parts.append(FloatObject(trailing))
+    return index, ([parts], b'TJ')
 
 
 def char_style(c):
@@ -154,9 +209,11 @@ class Change:
 
     def validate(self, page_count):
         require(type(self.page_number) is int and 1 <= self.page_number <= page_count, 'PDF_CELL_PAGE')
-        require(all(isinstance(x, str) and 0 < len(x) <= 100 for x in (self.row_key, self.column)), 'PDF_CELL_SELECTOR')
+        require(all(isinstance(x, str) and x == x.strip() and x.isprintable() and 0 < len(x) <= 100
+                    for x in (self.row_key, self.column)), 'PDF_CELL_SELECTOR')
         require(self.old != self.new and all(
-            isinstance(x, str) and re.fullmatch(r'[0-9.,/-]{1,24}', x) and re.search(r'[0-9]', x)
+            isinstance(x, str) and len(x) <= 24 and re.fullmatch(r'-?[0-9٠-٩۰-۹]+(?:[.,/٫٬-][0-9٠-٩۰-۹]+)*', x)
+            and len({ord(c) - unicodedata.decimal(c) for c in x if c.isdecimal()}) == 1
             for x in (self.old, self.new)), 'PDF_CELL_NUMERIC_VALUE')
 
     def receipt(self):
@@ -207,7 +264,12 @@ def verify_text(a, b, targets):
         require(target_text(a, box) == change.old and target_text(b, box) == change.new, 'PDF_CELL_VERIFY')
         sample = old_chars[0]
         require(all(char_style(c) == char_style(sample) and c['top'] == sample['top']
-                    for c in old_chars + new_chars) and new_chars[0]['x0'] == sample['x0'], 'PDF_CELL_STYLE')
+                    for c in old_chars + new_chars), 'PDF_CELL_STYLE')
+        old_left, old_right = old_chars[0]['x0'], old_chars[-1]['x1']
+        alignment = anchor(box, old_left, old_right)
+        def position(chars):
+            return (1 - alignment) * chars[0]['x0'] + alignment * chars[-1]['x1']
+        require(abs(position(new_chars) - position(old_chars)) < .02, 'PDF_CELL_LAYOUT')
         require(all(box[0]+1 <= c['x0'] <= c['x1'] <= box[2]-1 and
                     box[1]+1 <= c['top'] <= c['bottom'] <= box[3]-1 for c in new_chars), 'PDF_CELL_FIT')
         # Allow a one-point rasterization margin around the old and new glyphs,
@@ -265,19 +327,32 @@ def verify(source, result, index, row_key, column, old, new):
     return {'page': index + 1, 'pages': pages, 'changedPages': 1, 'changedCells': 1}
 
 
-def edit_changes(source, changes, *, batch):
+def edit_changes(source, changes, *, batch, attest=False):
     reader = open_source(source)
     with pdfplumber.open(io.BytesIO(source)) as doc:
         targets = resolve_changes(reader, doc, changes)
+    from text_edit import inspect
+    _, runs = inspect(source, reader)
+    # Prepare every operation from the inspected original before mutating a copy.
+    edits = {}
+    for index, selected in targets.items():
+        height = float(reader.pages[index].mediabox.height)
+        operations = {}
+        for change, box in selected:
+            operator, replacement = number_operation(runs[index], height, box, change)
+            require(operator not in operations, 'PDF_CELL_DUPLICATE_TARGET')
+            operations[operator] = replacement
+        edits[index] = operations
     writer = PdfWriter()
     writer.clone_document_from_reader(reader)
-    for index, selected in targets.items():
-        replacements = {}
-        for change, box in selected:
-            operator = target_operator(reader, index, box, change.old)
-            require(operator not in replacements, 'PDF_CELL_DUPLICATE_TARGET')
-            replacements[operator] = change.new.encode('ascii')
-        replace_operands(writer.pages[index], replacements)
+    for index, operations in edits.items():
+        page = writer.pages[index]
+        stream = page.get_contents()
+        ops = stream.operations
+        for operator, replacement in operations.items():
+            ops[operator] = replacement
+        stream.operations = ops
+        page.replace_contents(stream)
     result = write_pdf(writer)
     pages = verify_result(source, result, targets)
     report = {'pages': pages, 'changedPages': len(targets), 'changedCells': len(changes)}
@@ -285,6 +360,11 @@ def edit_changes(source, changes, *, batch):
         report['verifiedCells'] = [change.receipt() for change in changes]
     else:
         report['page'] = changes[0].page_number
+        if attest:
+            report['verifiedCells'] = [changes[0].receipt()]
+            report['box'] = list(targets[report['page'] - 1][0][1])
+            report['sourceChecksum'] = hashlib.sha256(source).hexdigest()
+            report['outputChecksum'] = hashlib.sha256(result).hexdigest()
     return result, report
 
 
@@ -294,5 +374,5 @@ def edit_batch(source, cells):
     return edit_changes(source, [Change(**c) for c in cells], batch=True)
 
 
-def edit(source, page_number, row_key, column, old, new):
-    return edit_changes(source, [Change(page_number, row_key, column, old, new)], batch=False)
+def edit(source, page_number, row_key, column, old, new, *, attest=False):
+    return edit_changes(source, [Change(page_number, row_key, column, old, new)], batch=False, attest=attest)

@@ -14,7 +14,10 @@ def process(request):
     elif 'cells' in request:
         data, report = edit_batch(source, request['cells'])
     else:
-        data, report = edit(source, **request['cell'])
+        cell = request['cell']
+        if not isinstance(cell, dict) or set(cell) != {'page_number', 'row_key', 'column', 'old', 'new'}:
+            raise Rejected('PDF_CELL_SELECTOR')
+        data, report = edit(source, **cell, attest=request.get('cellVerification') == 2)
     if len(data) > 8 * 1024**2:
         raise Rejected('PDF_CELL_SIZE')
     return {'ok': True, 'text': json.dumps(report), 'exports': [base64.b64encode(data).decode('ascii')]}

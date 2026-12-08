@@ -332,7 +332,7 @@ const commitCompletion = async (turn, leaseToken, assistantText, usage) => {
           try {
             file = await require('../files/store').owned(turn.user, ref.fileId, {session, includeDeleted:true});
           } catch (error) {
-            if (!current.xlsxEditPlan || error.fileError !== 'FILE_NOT_FOUND') throw error;
+            if ((!current.xlsxEditPlan && !current.pdfCellPlan) || error.fileError !== 'FILE_NOT_FOUND') throw error;
           }
           const ready = file?.status === 'ready' && (!file.expiresAt || file.expiresAt > new Date());
           if (current.xlsxEditPlan && (!ready || !xlsxSourceCopy.matchesFile(current, file))) {
@@ -341,10 +341,10 @@ const commitCompletion = async (turn, leaseToken, assistantText, usage) => {
             assistantText = unavailable.assistantText;
             break;
           }
-          if (!file.resultKey?.startsWith(`${turn.turnId}:${turn.attempt}:compute:`)) throw new Error('Invalid computation result reference');
+          if (file && !file.resultKey?.startsWith(`${turn.turnId}:${turn.attempt}:compute:`)) throw new Error('Invalid computation result reference');
           if (current.pdfCellPlan && (!ready || !require('../pdfCell').matchesFile(current, file))) {
             computationResult = {...quality.computation, status:'partial', reason:'PDF_CELL_UNVERIFIED', files:[]};
-            assistantText = 'The verified PDF copy is unavailable.';
+            assistantText = require('../pdfCell').failureText(current, 'PDF_CELL_UNVERIFIED');
             break;
           }
           if (current.docxQualityPlan && (!ready || file.documentEdit?.sourceFileId !== current.docxQualityPlan.sourceFileId ||
@@ -568,7 +568,7 @@ const processTurn = async (claimed) => {
       messages[0].content += ' ' + computation.instructions(fileModel) + ' Office exports follow: ' + require('../files/office').instructions;
       messages[0].content += '\nCOMPUTATION_FILES: ' + JSON.stringify(computeFiles);
       if (!turn.pdfCellPlan && require('../pdfCell').enabled(fileModel) && computeFiles.some(f => /\.pdf$/i.test(f.name))) {
-        messages[0].content += ' A create_file manifest makes a new PDF. For edits to an existing PDF, only claim an edited copy if a source-edit tool produced one. For prose, ask for the exact old and new text and, if needed, the page, named section or party. Example: У розділі «Умови оплати» заміни «10 днів» на «15 днів». A filename is optional for text edits. For table cells ask for a physical page, row key, column, exact old and new value. For a numeric cell the supported Ukrainian pilot request is: У PDF на сторінці 2 у рядку «QA-202» у колонці «Дата» заміни «13.11.2026» на «07.11.2026». Поверни копію з назвою result.pdf. For several edits repeat the sentence starting with На сторінці for each target, then request one named copy.';
+        messages[0].content += ' A create_file manifest makes a new PDF. For edits to an existing PDF, only claim an edited copy if a source-edit tool produced one. For prose, ask for the exact old and new text and, if needed, the page, named section or party. Example: У розділі «Умови оплати» заміни «10 днів» на «15 днів». A filename is optional for text edits. For table cells ask for a physical page, row key, column, exact old and new value. Keep literal row keys, column names and numeric spelling in the document language. Example of a precise table edit: У PDF на сторінці 2 у рядку «QA-202» у колонці «Дата» заміни «13.11.2026» на «07.11.2026». Поверни копію з назвою result.pdf. For several edits repeat the sentence starting with На сторінці for each target, then request one named copy.';
       }
       if (require('../docxBatch/policy').enabled(fileModel)) messages[0].content += ' ' + require('../docxBatch/policy').instructions;
       if (require('../xlsx/policy').enabled(fileModel)) messages[0].content += ' ' + require('../xlsx/policy').instructions;

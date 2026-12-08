@@ -50,7 +50,9 @@ function key(plan) {
       scope.party, changes.map(c => [c.old,c.new,c.scope?.page,c.scope?.section,c.scope?.party])]));
   }
   const targets = plan.profile === singleProfile ? fields(plan.cell) : plan.cells.map(fields);
-  return sha(JSON.stringify([plan.profile, plan.fileId, plan.filename, ...targets]));
+  const parts = [plan.profile, plan.fileId, plan.filename, ...targets];
+  if (plan.cellVerification === 2) parts.push(plan.cellVerification, plan.sourceVersion ?? null);
+  return sha(JSON.stringify(parts));
 }
 
 function covers(plan, report) {
@@ -68,6 +70,16 @@ function covers(plan, report) {
       changes.every((c,i) => report.verifiedTexts[i] === sha(JSON.stringify([c.old,c.new,pages[i]])));
   }
   if (plan.profile === singleProfile) {
+    if (!Number.isInteger(plan.cell?.page_number)) return false;
+    if (plan.cellVerification === 2) {
+      if (![report.sourceChecksum, report.outputChecksum].every(h => typeof h === 'string' && /^[a-f0-9]{64}$/u.test(h)) ||
+          report.sourceChecksum === report.outputChecksum) return false;
+      if (!Array.isArray(report.verifiedCells) || report.verifiedCells.length !== 1 ||
+          report.verifiedCells[0] !== receipt(plan.cell)) return false;
+      const box = report.box;
+      if (!Array.isArray(box) || box.length !== 4 || !box.every(n => Number.isFinite(n) && n >= 0 && n <= 1000)
+          || box[0] >= box[2] || box[1] >= box[3]) return false;
+    }
     return plan.cell.page_number >= 1 && report.page === plan.cell.page_number && report.pages >= report.page &&
       report.changedCells === 1 && report.changedPages === 1;
   }

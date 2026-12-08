@@ -9,8 +9,8 @@ test('request selector binds one physical page, row, column, old value and new f
   const p = pdf.plan(prompt, [file], {});
   assert.deepEqual(p.cell, {page_number:2,row_key:'QA-202',column:'Дата',old:'13.11.2026',new:'07.11.2026'});
   assert.equal(p.filename,'QA_PDF_date_result.pdf');
-  assert.equal(pdf.plan(prompt+' Та ще зміни всі суми.',[file],{}),null);
-  assert.equal(pdf.plan(prompt,[file,file],{}),null);
+  assert.equal(pdf.plan(prompt+' Та ще зміни всі суми.',[file],{}).error,'PDF_CELL_ADDRESS');
+  assert.equal(pdf.plan(prompt,[file,file],{}).error,'PDF_CELL_SOURCE');
   for (const model of [{pdfInputEnabled:false},{computationEnabled:false},{fileOutputEnabled:false}])
     assert.equal(pdf.plan(prompt,[file],model), null);
   process.env.PDF_CELL_EDIT_ENABLED='false';
@@ -22,7 +22,7 @@ const amountPrompt = 'У прикріпленому PDF на сторінці 2 
 
 test('the live amount request selects the verified PDF editor with or without a preservation instruction', () => {
   const expected = {
-    profile:'pdf-table-number-v1', fileId:file.fileId, filename:'QA_PDF_amount_result.pdf',
+    profile:'pdf-table-number-v1', fileId:file.fileId, cellVerification:2, responseLanguage:'uk', filename:'QA_PDF_amount_result.pdf',
     cell:{page_number:2, row_key:'QA-202', column:'Сума, грн', old:'760,18', new:'7606,18'},
   };
   for (const instruction of ['', 'Зміни тільки цю клітинку.', 'Зміни лише цю клітинку.',
@@ -34,7 +34,7 @@ test('the live amount request selects the verified PDF editor with or without a 
 test('a single-cell qualifier cannot hide another requested edit', () => {
   for (const instruction of ['Зміни тільки цю клітинку і рядок «QA-203».',
     'Зміни тільки цю клітинку. Видали першу сторінку.']) {
-    assert.equal(pdf.plan(amountPrompt.replace('Зміни тільки цю клітинку.', instruction), [file], {}), null);
+    assert.equal(pdf.plan(amountPrompt.replace('Зміни тільки цю клітинку.', instruction), [file], {}).error,'PDF_CELL_ADDRESS');
   }
 });
 
@@ -63,7 +63,8 @@ test('all addressed instructions belong to one plan and saved single-cell keys r
   assert.equal(pdf.plan(batch.prompt.replace('На сторінці 2', '2) На сторінці 2'), [file], {}).cells.length, 3);
   const original = pdf.plan(prompt, [file], {});
   const legacyFields = ['pdf-table-number-v1',file.fileId,'QA_PDF_date_result.pdf',2,'QA-202','Дата','13.11.2026','07.11.2026'];
-  assert.equal(key(original), require('node:crypto').createHash('sha256').update(JSON.stringify(legacyFields)).digest('hex'));
+  assert.notEqual(key(original), key({...original,cellVerification:undefined}));
+  assert.equal(key({...original,cellVerification:undefined}), require('node:crypto').createHash('sha256').update(JSON.stringify(legacyFields)).digest('hex'));
   assert.ok(covers(batchPlan, batch.report));
   for (const report of [{...batch.report, changedPages:1}, {...batch.report, pages:1}, {...batch.report, changedCells:2},
     {...batch.report, verifiedCells:batch.report.verifiedCells.slice(1)}, {...batch.report, verifiedCells:batch.report.verifiedCells.toReversed()}]) {

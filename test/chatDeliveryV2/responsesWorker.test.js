@@ -315,7 +315,11 @@ for (const scenario of ['single','multiple','missing','partial-report','text','t
     else assert.deepEqual(req.cells, pdfBatch.cells);
     if (scenario==='text-missing') return {ok:false, text:'PDF_CELL_TEXT_NOT_FOUND', failedIndex:1, exports:[]};
     if (scenario === 'missing') return {ok:false, text:'PDF_CELL_NOT_FOUND', failedIndex:1, exports:[]};
-    const report = isText ? pdfText.report : scenario === 'single' ? {changedCells:1,changedPages:1,page:2,pages:2} : {...pdfBatch.report};
+    const report = isText ? pdfText.report : scenario === 'single' ? {
+      changedCells:1, changedPages:1, page:2, pages:2, box:[305,250,430,287],
+      verifiedCells:['e98dd0fd4fe72b49a3cb9039176c1a1763cc4787d24c9ea09179e0869991b16a'],
+      sourceChecksum:original.checksum, outputChecksum:hash(output),
+    } : {...pdfBatch.report};
     if (scenario === 'partial-report') report.verifiedCells = report.verifiedCells.slice(1);
     return {ok:true,text:JSON.stringify(report),exports:[output.toString('base64')]};
   });

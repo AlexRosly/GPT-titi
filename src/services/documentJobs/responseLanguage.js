@@ -54,7 +54,7 @@ const wordsByLanguage = Object.fromEntries(Object.entries(signals).map(([languag
 function requestLanguage(message) {
   if (typeof message !== 'string') return null;
   const prose = maskData(message).toLowerCase()
-    .replace(/(?<![\p{L}\p{N}_.-])[\p{L}\p{N}_.-]+\.xlsx\b/giu, ' ')
+    .replace(/(?<![\p{L}\p{N}_.-])[\p{L}\p{N}_.-]+\.(?:xlsx|docx)\b/giu, ' ')
     .replace(/(?<![\p{L}_.])[\p{L}_.]+(?=\s*\()/gu, ' ');
   const words = prose.match(/\p{L}+/gu) || [];
   const scores = {uk:0, en:0, pl:0, de:0, ar:0};

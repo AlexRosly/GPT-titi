@@ -1,26 +1,7 @@
 const {fail} = require('../files/validation');
 
-const profile = 'table-cell-text-v1';
+const {profile, plan} = require('./tableRequest');
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
-// Consume the whole instruction. Unrecognised multi-edit requests retain their normal workflow.
-// Quoted document values are captured verbatim. Never obtain the selector from provider output.
-const quoted = '(«[^«»"“”\\r\\n]{1,120}»|"[^«»"“”\\r\\n]{1,120}"|“[^«»"“”\\r\\n]{1,120}”)';
-const request = new RegExp('^(?:(?:у|в) прикріпленому DOCX\\s+)?(?:у|в) таблиці\\s+' + quoted +
-  '\\s+знайди рядок (?:із|з|за) кодом\\s+([\\p{L}\\p{N}_-]{1,64})[.,]\\s*' +
-  '(?:тільки|лише) в цьому рядку (?:в|у) колонці\\s+' + quoted + '\\s+заміни\\s+' + quoted + '\\s+на\\s+' + quoted +
-  '\\.(?:\\s+Збережи решту тексту й оформлення\\.)?' +
-  '(?:\\s+Поверни відредаговану копію з назвою ([\\p{L}\\p{N}_-][\\p{L}\\p{N}_.-]{0,90}\\.docx)\\.?)?$', 'iu');
-
-function plan(message, file) {
-  if (process.env.DOCX_TABLE_TEXT_QA_ENABLED !== 'true') return null;
-  const match = request.exec(message.trim());
-  if (!match) return null;
-  const code = match[2], filename = match[6];
-  const [title, column, oldText, newText] = [match[1], match[3], match[4], match[5]].map(s => s.slice(1,-1));
-  if (filename && Buffer.byteLength(filename) > 180) return null;
-  if (oldText === newText || [title,column,oldText,newText].some(s => s !== s.trim() || !s.trim() || /[\u0000-\u001f]/u.test(s))) return null;
-  return {profile,sourceFileId:String(file.fileId),cell:{title,code,column,oldText,newText},...(filename ? {filename} : {})};
-}
 
 function only(items, code = 'UNSUPPORTED') {
   if (items.length !== 1) throw fail('DOCX_QUALITY_' + code);
@@ -30,23 +11,55 @@ function only(items, code = 'UNSUPPORTED') {
 const children = (node, local) => node.children.filter(n => n.uri === W && n.local === local);
 const isWord = (node, local) => node?.uri === W && node.local === local;
 
+function requireChildren(node, allowed) {
+  if (node.children.some(child => child.uri !== W || !allowed.includes(child.local))) throw fail('DOCX_QUALITY_UNSUPPORTED');
+}
+
+const ambiguousStructure = new Set(['tbl', 'gridSpan', 'vMerge', 'hMerge', 'gridBefore', 'gridAfter',
+  'sdt', 'fldChar', 'fldSimple', 'drawing', 'pict', 'ins', 'del']);
+function hasAmbiguousStructure(node) {
+  return (node.uri === W && ambiguousStructure.has(node.local)) || node.children.some(hasAmbiguousStructure);
+}
+
 function operation(doc, selector) {
   const body = only(children(doc.root,'body'));
   const table = only(body.children.filter((node,i,all) => isWord(node,'tbl') &&
     isWord(all[i-1],'p') && all[i-1].text === selector.title));
-  const rows = children(table,'tr').map(row => children(row,'tc'));
+  requireChildren(table, ['tblPr', 'tblGrid', 'tr']);
+  if (table.children.some(hasAmbiguousStructure)) throw fail('DOCX_QUALITY_UNSUPPORTED');
+  const rows = children(table,'tr').map(row => {
+    requireChildren(row, ['tc', 'trPr', 'tblPrEx']);
+    return children(row,'tc');
+  });
   if (!rows.length || rows.some(row => row.length !== rows[0].length)) throw fail('DOCX_QUALITY_UNSUPPORTED');
   const columns = rows[0].map((cell,i) => ({name:cell.text,index:i}));
-  const codeIndex = only(columns.filter(c => /^(код|code|id)$/iu.test(c.name))).index;
+  const codeIndex = only(columns.filter(c => /^(код|code|id|kod|kennung|رمز|الرمز|معرف|المعرف)$/iu.test(c.name))).index;
   const valueIndex = only(columns.filter(c => c.name === selector.column)).index;
   if (valueIndex === codeIndex) throw fail('DOCX_QUALITY_UNSUPPORTED');
   const row = only(rows.slice(1).filter(cells => cells[codeIndex].text === selector.code), 'COVERAGE');
   const cell = row[valueIndex];
+  requireChildren(cell, ['tcPr', 'p']);
   const p = only(children(cell,'p'));
+  requireChildren(p, ['pPr', 'r']);
   const run = only(children(p,'r'));
+  requireChildren(run, ['rPr', 't']);
   const text = only(children(run,'t'));
   if (cell.text !== selector.oldText || text.text !== selector.oldText) throw fail('DOCX_QUALITY_COVERAGE');
   return {type:'replace_text',target:text.id,expected:selector.oldText,value:selector.newText};
+}
+
+// Resolve the user-selected cell in the inspected original before engine.edit can modify a copy.
+function checkedOperations(doc, args) {
+  const selector = args.requestedCell || args.repairCell;
+  if (!selector) return args.operations;
+  const expected = operation(doc, selector);
+  if (!args.repairCell) {
+    const proposed = args.operations;
+    if (proposed.length !== 1 || Object.entries(expected).some(([key, value]) => proposed[0][key] !== value)) {
+      throw fail('DOCX_QUALITY_CELL_MISMATCH');
+    }
+  }
+  return [expected];
 }
 
 // Only an invalid edit proposal is repairable. Never apply the next operation to the
@@ -66,7 +79,7 @@ async function editVerified(plan, args, source, processDocument, remaining, sign
     return output;
   }
   try {
-    return await attempt(args, 0);
+    return await attempt({...args, requestedCell:plan.cell}, 0);
   } catch (error) {
     signal?.throwIfAborted();
     if (!repairable.has(error.fileError)) throw error;
@@ -87,4 +100,4 @@ function matchesCheckpoint(fileReport, saved) {
     (fileReport.repairAttempts === 0 || fileReport.repairAttempts === 1) && fileReport.repairAttempts === saved.repairAttempts;
 }
 
-module.exports = {profile, plan, operation, editVerified, matchesCheckpoint};
+module.exports = {profile, plan, operation, checkedOperations, editVerified, matchesCheckpoint};

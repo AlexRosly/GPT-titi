@@ -14,7 +14,40 @@ const prompt = 'У прикріпленому DOCX у таблиці «Реєс�
   'Тільки в цьому рядку в колонці «Статус» заміни «Чернетка» на «Прийнято». Збережи решту тексту й оформлення. ' +
   'Поверни відредаговану копію з назвою QA_DOCX_table_result.docx.';
 
+async function multilingual() {
+  const requests = require('../test/docx/data/tableRequests.json');
+  const rtlSource = fs.readFileSync(path.join(__dirname, '../test/docx/data/QA_DOCX_table_rtl_source.docx'));
+  const arabicCell = {title:'سجل الطلبات', code:'QA-102', column:'الحالة', oldText:'مسودة', newText:'مقبول'};
+  const arabicRequest = requests.ar.replace(cell.title,arabicCell.title).replace(cell.column,arabicCell.column)
+    .replace(cell.oldText,arabicCell.oldText).replace(cell.newText,arabicCell.newText);
+  const cases = Object.entries(requests).map(([lang, message]) => ({lang, message, input:source, expected:cell}));
+  cases.push({lang:'ar / RTL',message:arabicRequest,input:rtlSource,expected:arabicCell});
+  const file = {storage:'private',originalName:'source.docx',fileId:'012345678901234567890123'};
+  for (const {lang,message,input,expected} of cases) {
+    const intent = quality.plan(message,[file]);
+    assert.deepEqual(intent.cell,expected);
+    const doc = engine.load(input);
+    const action = table.operation(doc,intent.cell);
+    const args = {sourceChecksum:doc.checksum,operations:[action]};
+    const deadline = Date.now()+60000;
+    const remaining = () => deadline-Date.now();
+    const output = await table.editVerified(intent,args,input,
+      checked => worker.run(input,'edit_docx',checked,undefined,remaining()),remaining);
+    const reopened = engine.load(Buffer.from(output.buffer));
+    const target = doc.byId.get(action.target);
+    assert.equal(reopened.xml,doc.xml.slice(0,target.openEnd) + doc.xml.slice(target.openEnd).replace(expected.oldText,expected.newText));
+    assert.deepEqual([...doc.parts.keys()].sort(),[...reopened.parts.keys()].sort());
+    for (const [name,bytes] of doc.parts) {
+      if (name !== 'word/document.xml') assert.deepEqual(reopened.parts.get(name),bytes);
+    }
+    const report = output.report.tableTextQuality;
+    assert.deepEqual(report,{profile:table.profile,pages:1,changedPages:1,changedCells:1,repairAttempts:0});
+    console.log(lang, 'one verified cell, one rendered page');
+  }
+}
+
 async function main() {
+  process.env.DOCX_TABLE_TEXT_QA_ENABLED = 'true';
   const doc = engine.load(source);
   const expected = table.operation(doc, cell);
   const wrong = table.operation(doc, {...cell, code:'QA-101'});
@@ -44,6 +77,8 @@ async function main() {
       [cell.oldText, cell.newText, cell.oldText]);
     console.log('Pass. One verified cell,', report.pages, 'page(s),', repairs, 'repair(s).');
   }
+  await multilingual();
+  console.log('DOCX_TABLE_MULTILINGUAL_RENDER_OK');
 }
 
 if (require.main === module) main().catch(error => { console.error(error.fileError || error.message); process.exitCode=1; });

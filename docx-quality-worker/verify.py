@@ -8,6 +8,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import unicodedata
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -265,7 +266,7 @@ def cell_target(original, selector):
     require(len(list(table.iter(W + "tbl"))) == 1, "UNSUPPORTED")
     headers = [simple_cell_value(c) for c in cells(rows[0])]
     require(all(len(cells(r)) == len(headers) for r in rows), "UNSUPPORTED")
-    key = exact_one([i for i, h in enumerate(headers) if h.casefold() in ("код", "code", "id")])
+    key = exact_one([i for i, h in enumerate(headers) if h.casefold() in ("код", "code", "id", "kod", "kennung", "رمز", "الرمز", "معرف", "المعرف")])
     column = exact_one([i for i, h in enumerate(headers) if h == selector["column"]])
     require(key != column, "UNSUPPORTED")
     row = exact_one([r for r in rows[1:] if simple_cell_value(cells(r)[key]) == selector["code"]], "COVERAGE")
@@ -287,12 +288,29 @@ def cell_structure(orig, edited, selector):
     target = cell_target(orig, selector)
     result_node = edited.find(orig.getroottree().getelementpath(target))
     require(result_node is not None and result_node.text == selector["newText"], "CELL_MISMATCH")
+    para = target.getparent().getparent()
+    direction = para.find(W + "pPr/" + W + "bidi")
+    align = para.find(W + "pPr/" + W + "jc")
+    rtl = direction is not None and direction.get(W + "val", "1") not in ("0", "false", "off")
+    alignment = align.get(W + "val") if align is not None else "start"
     target.text = selector["newText"]
     # The production engine sets xml:space=preserve only on the selected text node.
     space = "{http://www.w3.org/XML/1998/namespace}space"
     if result_node.get(space) == "preserve":
         target.set(space, "preserve")
     require(ET.tostring(orig, method="c14n") == ET.tostring(edited, method="c14n"), "OTHER_CHANGES")
+    return alignment == "right" or (rtl and alignment == "start") or (not rtl and alignment == "end")
+
+
+def rendered_values(old, new):
+    # Some Poppler versions report a pure RTL word in visual order. Reversal is
+    # valid only for one run of strong RTL letters. Numbers, marks and mixed runs
+    # keep their exact logical comparison. The original XML is checked separately.
+    pairs = [(old, new)]
+    if len(old) == len(new) == 1 and all(
+            char.isalpha() and unicodedata.bidirectional(char) in ("R", "AL") for char in old[0] + new[0]):
+        pairs.append(([old[0][::-1]], [new[0][::-1]]))
+    return pairs
 
 
 def replacement_box(before, after, selector):
@@ -301,16 +319,23 @@ def replacement_box(before, after, selector):
     first = next((i for i, pair in enumerate(zip(before, after)) if pair[0] != pair[1]),
                  min(len(before), len(after)))
     matches = []
+    forms = rendered_values(old, new)
     for i in range(max(0, first-len(old)), min(first+1, len(before)-len(old)+1)):
         a, b = before[i:i+len(old)], after[i:i+len(new)]
-        if ([text for text, _ in a] == old and [text for text, _ in b] == new
+        if (([text for text, _ in a], [text for text, _ in b]) in forms
                 and before[:i] == after[:i] and before[i+len(old):] == after[i+len(new):]):
             matches.append([tuple(map(float, box)) for _, box in a+b])
     boxes = exact_one(matches, "LAYOUT")
     left, top, right, bottom = zip(*boxes)
     require(max(top)-min(top) <= 0.5 and max(bottom)-min(bottom) <= 0.5, "LAYOUT")
-    # A word at the right edge can change length. Its start and baseline must stay in place.
-    require(abs(left[0] - left[len(old)]) <= 0.5, "LAYOUT")
+    # The anchored edge and baseline must agree with the original paragraph.
+    old_edges = boxes[:len(old)]
+    new_edges = boxes[len(old):]
+    if selector.get("rightAligned"):
+        shift = max(b[2] for b in old_edges) - max(b[2] for b in new_edges)
+    else:
+        shift = min(b[0] for b in old_edges) - min(b[0] for b in new_edges)
+    require(abs(shift) <= 0.5, "LAYOUT")
     return (math.floor(2*min(left))-2, math.floor(2*min(top))-2,
             math.ceil(2*max(right))+2, math.ceil(2*max(bottom))+2)
 
@@ -347,7 +372,8 @@ def main():
         if profile == "table-cell-text-v1":
             verification = cell_visual
             target = request.get("cell")
-            cell_structure(*document_pair(source, result), target)
+            right_aligned = cell_structure(*document_pair(source, result), target)
+            target = {**target, "rightAligned": right_aligned}
         else:
             require(profile == "signature-lines-v1", "UNSUPPORTED")
             verification = visual

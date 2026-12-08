@@ -87,6 +87,23 @@ class TableTextLayoutTests(unittest.TestCase):
             self.compare()
 
 
+    def test_rtl_visual_order_uses_the_original_right_edge(self):
+        selector = {"oldText": "مسودة", "newText": "مقبول", "rightAligned": True}
+        before = [("ةدوسم", ("40", "20", "64", "27"))]
+        after = [("لوبقم", ("42", "20", "64", "27"))]
+        self.assertEqual(verify.replacement_box(before, after, selector), (78, 38, 130, 56))
+        with self.assertRaisesRegex(verify.Failure, "LAYOUT"):
+            verify.replacement_box(before, [("لوبقم", ("42", "20", "67", "27"))], selector)
+        with self.assertRaisesRegex(verify.Failure, "LAYOUT"):
+            verify.replacement_box(before, [("مقبول", after[0][1])], selector)
+
+    def test_visual_reversal_is_not_applied_to_numbers_or_mixed_codes(self):
+        for old, new in (("AB12", "AB24"), ("م12", "م34"), ("١٢٣", "١٢٤")):
+            with self.assertRaisesRegex(verify.Failure, "LAYOUT"):
+                verify.replacement_box([(old[::-1], self.words[1][1])], [(new[::-1], self.words[1][1])],
+                                       {"oldText": old, "newText": new, "rightAligned": True})
+
+
 class RendererIntegrationTest(unittest.TestCase):
     def test_docx_to_pdf_text_and_raster_as_worker_user(self):
         # Tiny, complete OOXML package. Exercises Writer and both Poppler commands at build time.

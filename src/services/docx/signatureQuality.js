@@ -2,18 +2,23 @@ const { fail } = require('../computation/policy');
 const sandbox = require('../computation/session');
 
 const tableText = require('./tableText');
+const {feedback} = require('./tableFeedback');
 const profile = 'signature-lines-v1';
 const errors = new Set(['CELL_MISMATCH', 'COVERAGE', 'OTHER_CHANGES', 'UNSUPPORTED', 'LIMIT', 'LAYOUT', 'TIMEOUT', 'RENDER']
   .map(suffix => 'DOCX_QUALITY_' + suffix));
 
 // Initial opt-in covers explicitly counted full-row signature line requests on a single upload.
 // The count comes from the user and is checked independently against the original document.
-function plan(message, files) {
-  if (typeof message !== 'string' || files.length !== 1) return null;
-  const [file] = files;
-  if (file.storage !== 'private' || !/\.docx$/i.test(file.originalName) || !file.fileId) return null;
-  const cellPlan = tableText.plan(message, file);
-  if (cellPlan) return cellPlan;
+function plan(message, files, prior = []) {
+  if (typeof message !== 'string') return null;
+  const file = files.find(f => f.storage === 'private' && /\.docx$/i.test(f.originalName) && f.fileId);
+  if (!file) return null;
+  const cellPlan = tableText.plan(message, file, prior);
+  if (cellPlan && files.length === 1) return cellPlan;
+  if (files.length !== 1) {
+    if (!cellPlan) return null;
+    return {profile:tableText.profile, sourceFileId:null, responseLanguage:cellPlan.responseLanguage, needsClarification:true};
+  }
   if (process.env.DOCX_SIGNATURE_QA_ENABLED !== 'true') return null;
   const text = message.normalize('NFKC').toLowerCase();
   if (!/(?:тільки|лише|only)/u.test(text) || !/(?:подовж|продовж|extend|lengthen)/u.test(text) ||
@@ -74,22 +79,21 @@ function publication(turn) {
   const data = turn.providerResult?.computation;
   const marker = state.docxCompletion;
   const file = state.files?.find(f => f.fileId === marker?.fileId);
-  if (marker?.version === 1 && marker.run === state.runs && marker.sourceFileId === plan.sourceFileId &&
+  if (!plan.needsClarification && marker?.version === 1 && marker.run === state.runs && marker.sourceFileId === plan.sourceFileId &&
       file && state.kind === 'document' && state.pending === false && !turn.responseState?.pending && !state.lastActionFailed && !turn.cancelRequestedAt &&
       data?.status !== 'partial' && validReport(plan, marker.quality)) {
     const {signatures, pages} = marker.quality;
     const assistantText = plan.profile === tableText.profile
-      ? 'Edited DOCX attached. Verified the requested text in one table cell and checked the rest of the document. ' +
-        (pages === 1 ? 'Compared the rendered page.' : 'Compared all ' + pages + ' rendered pages.')
+      ? feedback(turn, null, pages)
       : 'Edited DOCX attached. Verified ' + signatures + ' full-width signature lines. Compared all ' +
         pages + ' rendered pages and checked the surrounding text and layout.';
     return {assistantText,
     computation: {status:'completed', kind:'document', files:[file], runs:state.runs, executionMs:state.executionMs}};
   }
-  const reason = data?.reason || state.lastActionError || 'DOCX_QUALITY_UNVERIFIED';
-  return {assistantText: reason === 'USER_CANCELLED' ? 'Document processing was cancelled.' :
-    'Document processing stopped before a verified DOCX could be delivered.',
-  computation: {status:'partial', kind:'document', reason, files:[], runs:state.runs, executionMs:state.executionMs}};
+  const reason = data?.reason || state.lastActionError || (plan.needsClarification ? 'DOCX_QUALITY_CLARIFICATION' : 'DOCX_QUALITY_UNVERIFIED');
+  const assistantText = plan.profile === tableText.profile ? feedback(turn, reason) :
+    (reason === 'USER_CANCELLED' ? 'Document processing was cancelled.' : 'Document processing stopped before a verified DOCX could be delivered.');
+  return {assistantText, computation: {status:'partial', kind:'document', reason, files:[], runs:state.runs, executionMs:state.executionMs}};
 }
 
 module.exports = { plan, verify, publication };

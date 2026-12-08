@@ -6,6 +6,7 @@ const {fail}=require('../files/validation');
 async function run({turn,model,call,available,signal,completionAllowed}){
  if(!policy.enabled(model))throw fail('DOCX_EDIT_DISABLED');
  const args=policy.parse(call.function.name,call.function.arguments);
+ if(turn.docxQualityPlan?.needsClarification)throw fail('DOCX_QUALITY_CLARIFICATION');
  if(turn.docxQualityPlan && args.fileId !== turn.docxQualityPlan.sourceFileId)throw fail('DOCX_QUALITY_SOURCE');
  if(turn.docxQualityPlan && call.function.name === policy.NAME_EDIT && (!completionAllowed || !args.complete)){
   throw fail(turn.docxQualityPlan.profile === tableText.profile ? 'DOCX_FINAL_EDIT_REQUIRED' : 'DOCX_SIGNATURE_FINAL_EDIT_REQUIRED');

@@ -254,3 +254,7 @@ Email очищается от пробелов по краям, приводит
   browserVisionEnabled отвечает за передачу модели скриншотов нашего браузерного инструмента. На отображение модели в списке он не влияет — оставьте false.
 
 Перед включением заполните реальные inputPerM и outputPerM, поскольку новые записи создавались без цен.
+
+bundle=/absolute/path/to/unpacked-folder
+bash "$bundle/apply.sh" --check
+bash "$bundle/apply.sh" --apply

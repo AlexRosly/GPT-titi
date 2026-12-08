@@ -1,0 +1,8 @@
+{
+  "uk": "У прикріпленому DOCX у таблиці «Реєстр заявок» знайди рядок із кодом QA-102. Тільки в цьому рядку в колонці «Статус» заміни «Чернетка» на «Прийнято». Збережи решту тексту й оформлення. Поверни відредаговану копію з назвою QA_DOCX_table_result.docx.",
+  "en": "In the attached DOCX, find the row with code QA-102 in the table titled “Реєстр заявок”. In that row only, change the “Статус” cell from “Чернетка” to “Прийнято”. Keep the rest of the text and formatting unchanged. Return the edited copy as QA_DOCX_table_result.docx.",
+  "pl": "W załączonym pliku DOCX w tabeli „Реєстр заявок” znajdź wiersz o kodzie QA-102. Tylko w tym wierszu w kolumnie „Статус” zamień „Чернетка” na „Прийнято”. Zachowaj pozostały tekst i formatowanie. Zwróć poprawioną kopię pod nazwą QA_DOCX_table_result.docx.",
+  "de": "Suche in der angehängten DOCX-Datei in der Tabelle „Реєстр заявок“ die Zeile mit dem Code QA-102. Ändere nur in dieser Zeile den Eintrag in der Spalte „Статус“ von „Чернетка“ in „Прийнято“. Behalte den übrigen Text und die Formatierung bei. Gib die bearbeitete Kopie unter dem Namen QA_DOCX_table_result.docx zurück.",
+  "ar": "في ملف DOCX المرفق، ابحث في جدول «Реєстр заявок» عن الصف ذي الرمز QA-102. في هذا الصف فقط، استبدل «Чернетка» بـ«Прийнято» في عمود «Статус». أبقِ بقية النص والتنسيق كما هما. أعد النسخة المعدلة باسم QA_DOCX_table_result.docx.",
+  "mixed": "У прикріпленому DOCX у таблиці «Реєстр заявок» знайди рядок із кодом QA-102. In that row only, change the “Статус” cell from “Чернетка” to “Прийнято”. Збережи решту тексту й оформлення. Поверни відредаговану копію з назвою QA_DOCX_table_result.docx."
+}

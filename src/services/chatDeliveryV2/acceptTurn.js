@@ -154,7 +154,7 @@ const acceptTurn = async ({ userId, payload }) => {
           xlsxEditPlan,
           pdfCellPlan: !xlsxEditPlan && !webPlan && !outputFile ? require('../pdfCell').plan(message, canonicalFiles, model) : null,
           docxQualityPlan: !xlsxEditPlan && !webPlan && !outputFile && require('../docx/policy').enabled(model)
-            ? require('../docx/signatureQuality').plan(message, canonicalFiles) : null,
+            ? require('../docx/signatureQuality').plan(message, canonicalFiles, prior) : null,
           outputFile: resume?.outputFile || outputFile,
           webPlan,
           ...(resume ? { webReading: resume.webReading, webState: resume.webState } : {}),

@@ -118,3 +118,12 @@ test('a trailing section qualifier is bound to the target rather than inserted i
   assert.equal(p.text.changes[0].new,'15 днів');
   assert.equal(pdf.plan('Як замінити текст на інший?',[file],{}),null);
 });
+
+test('existing Ukrainian party and multi-edit text requests can include dates', () => {
+  const party = pdf.plan('У реквізитах «QA-200» заміни «13.11.2026» на «07.11.2026».',[file],{});
+  assert.equal(party.text.scope.party, 'QA-200');
+  const batch = pdf.plan('У розділі «Умови оплати» заміни «13.11.2026» на «07.11.2026» та «10 днів» на «15 днів».',[file],{});
+  assert.deepEqual(batch.text.changes, [{old:'13.11.2026',new:'07.11.2026'},{old:'10 днів',new:'15 днів'}]);
+  const english = require('./dateSectionRequests.json').find(r => r.lang === 'en').message;
+  assert.equal(pdf.plan(english, [{...file,originalName:'notes.txt'}], {}).error, 'PDF_CELL_SOURCE');
+});

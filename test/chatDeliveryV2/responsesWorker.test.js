@@ -274,7 +274,7 @@ for (const withFileReport of [true,false]) test('table cell recovery checks the 
 const pdfBatch = require('../pdfCell/batchFixture');
 const pdfText = require('../pdfCell/textFixture');
 for (const apiMode of ['chat_completions','responses']) {
-for (const scenario of ['single','multiple','missing','partial-report','text','text-missing']) test('PDF '+scenario+' in '+apiMode, async t => {
+for (const scenario of ['single','multiple','missing','partial-report','text','text-missing','section-date']) test('PDF '+scenario+' in '+apiMode, async t => {
   const selected = {modelId:'pdf-cell-test',apiMode,reasoningEffort:'low'};
   const f = fixture(t, selected);
   for (const key of ['PDF_CELL_EDIT_ENABLED','PRIVATE_FILES_ENABLED','COMPUTE_V2_ENABLED']) {
@@ -284,13 +284,15 @@ for (const scenario of ['single','multiple','missing','partial-report','text','t
   const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
   const hash = data=>crypto.createHash('sha256').update(data).digest('hex');
   const read = name=>fs.readFileSync(path.join(__dirname,'../pdfCell',name));
-  const isText = scenario.startsWith('text');
-  const source=read(isText ? 'text_source.pdf' : 'source.pdf');
-  const output=read(isText ? 'text_reference.pdf' : scenario==='single' ? 'date_reference.pdf' : 'multiple_reference.pdf');
+  const isDate = scenario === 'section-date';
+  const isText = isDate || scenario.startsWith('text');
+  const source=read(isDate ? 'date_section_source.pdf' : isText ? 'text_source.pdf' : 'source.pdf');
+  const output=read(isDate ? 'date_section_reference.pdf' : isText ? 'text_reference.pdf' : scenario==='single' ? 'date_reference.pdf' : 'multiple_reference.pdf');
   const original={_id:'0123456789abcdef01234567',originalName:'source.pdf',size:source.length,
     checksum:hash(source),mimetype:'application/pdf',status:'ready'};
   const pdf = require('../../src/services/pdfCell');
-  const message=isText ? pdfText.prompt : scenario !== 'single' ? pdfBatch.prompt : 'У PDF на сторінці 2 у рядку «QA-202» у колонці «Дата» заміни «13.11.2026» на «07.11.2026». Поверни копію з назвою copy.pdf.';
+  const message=isDate ? require('../pdfCell/dateSectionRequests.json').find(r => r.lang === 'en').message :
+    isText ? pdfText.prompt : scenario !== 'single' ? pdfBatch.prompt : 'У PDF на сторінці 2 у рядку «QA-202» у колонці «Дата» заміни «13.11.2026» на «07.11.2026». Поверни копію з назвою copy.pdf.';
   f.doc.pdfCellPlan=pdf.plan(message,[{...original,fileId:original._id,storage:'private'}],selected);
   assert.ok(f.doc.pdfCellPlan);
   let generated, calls=0;
@@ -311,6 +313,15 @@ for (const scenario of ['single','multiple','missing','partial-report','text','t
   t.mock.method(require('../../src/models/managedFile'),'updateOne',async()=>({matchedCount:1}));
   t.mock.method(require('../../src/services/computation/session'),'runPdfCell',async req=>{
     assert.equal(req.source,source.toString('base64'));if (scenario === 'single') assert.deepEqual(req.cell, f.doc.pdfCellPlan.cell);
+    else if (isDate) {
+      assert.equal(req.textVerification, 2);
+      assert.deepEqual(req.text, {scope:{page:2, section:'Умови оплати', party:null},
+        changes:[{old:'13.11.2026', new:'07.11.2026'}]});
+      const report = {targetPages:[2],pages:2,changedTexts:1,changedPages:1,
+        box:[48,167.3632816,128.1582068,181.3632816], sourceChecksum:hash(source), outputChecksum:hash(output),
+        verifiedTexts:[hash(JSON.stringify(['13.11.2026','07.11.2026',2,'Умови оплати']))]};
+      return {ok:true,text:JSON.stringify(report),exports:[output.toString('base64')]};
+    }
     else if (isText) assert.deepEqual(req.text,{scope:pdfText.scope,changes:pdfText.changes});
     else assert.deepEqual(req.cells, pdfBatch.cells);
     if (scenario==='text-missing') return {ok:false, text:'PDF_CELL_TEXT_NOT_FOUND', failedIndex:1, exports:[]};
@@ -351,6 +362,10 @@ for (const scenario of ['single','multiple','missing','partial-report','text','t
   }
   assert.equal(result.assistantMessage.computation.status,'completed');
   assert.equal(result.assistantMessage.attachments.length,1);assert.equal(generated.retention,'library');
+  if (isDate) {
+    assert.equal(generated.originalName, 'QA_PDF_date_result.pdf');
+    assert.match(result.assistantMessage.content, /Verified one date replacement.*compared — 2/);
+  }
   assert.equal(pdf.matchesFile(f.doc,generated),true);
   assert.equal(pdf.matchesFile(f.doc,{...generated,checksum:original.checksum}),false);
   assert.equal(pdf.completion({...f.doc,cancelRequestedAt:new Date()}),null);

@@ -1,5 +1,7 @@
 const textPlan = require('./textPlan');
 const numbers = require('./numberRequest');
+const dates = require('./dateRequest');
+const dateFeedback = require('./dateFeedback');
 const feedback = require('./numberFeedback');
 const {replyLanguage} = require('../documentJobs/responseLanguage');
 const {singleProfile, batchProfile, maxCells, parse, sha, key, covers} = require('./plan');
@@ -19,7 +21,7 @@ const enabled = model => process.env.PDF_CELL_EDIT_ENABLED === 'true' && require
 function plan(message, files, model, prior = [], outputFile = null) {
   if (!enabled(model) || typeof message !== 'string') return null;
   const sources = files.filter(f => f?.storage === 'private' && f.fileId && /\.pdf$/iu.test(f.originalName));
-  if (!sources.length && (files.length || !/(?:PDF|ПДФ)/iu.test(message))) return null;
+  if (!sources.length && !/(?:PDF|ПДФ)/iu.test(message)) return null;
   const file = sources[0];
   const fileId = file ? String(file.fileId) : null;
   const legacy = file && parse(message, fileId);
@@ -28,9 +30,17 @@ function plan(message, files, model, prior = [], outputFile = null) {
     return {profile:singleProfile, fileId, cellVerification:2, responseLanguage:replyLanguage(message, prior),
       error:files.length === 1 ? 'PDF_CELL_NEW_FILENAME_REQUIRED' : 'PDF_CELL_SOURCE'};
   }
-  const parsed = legacy || numbers.read(message, prior);
+  const date = !legacy && dates.read(message, prior);
+  if (!file && files.length && !date) return null;
+  // Existing party-scoped and batch text commands may legitimately contain dates.
+  // Only retain a complete legacy command, never use a partial parse as a fallback.
+  if (date?.error && file && files.length === 1 && !outputFile) {
+    const previous = textPlan.parseText(message, fileId, file.originalName);
+    if (previous?.text && (previous.text.scope.party || previous.text.changes.length > 1)) return previous;
+  }
+  const parsed = legacy || date || numbers.read(message, prior);
   if (!parsed) return file && files.length === 1 && !outputFile ? textPlan.parseText(message, fileId, file.originalName) : null;
-  const base = {profile:singleProfile, fileId, cellVerification:2,
+  const base = {...(date ? {profile:textPlan.profile, textVerification:2} : {profile:singleProfile, cellVerification:2}), fileId,
     responseLanguage:parsed.responseLanguage || replyLanguage(message, prior)};
   if (!file || files.length !== 1) return {...base, error:'PDF_CELL_SOURCE'};
   if (parsed.error) return {...base, error:parsed.error};
@@ -38,7 +48,8 @@ function plan(message, files, model, prior = [], outputFile = null) {
   if (!/\.pdf$/iu.test(filename) || (outputFile && filename !== outputFile.filename) ||
       filename.normalize('NFC').toLowerCase() === file.originalName.normalize('NFC').toLowerCase())
     return {...base, error:'PDF_CELL_NEW_FILENAME_REQUIRED'};
-  return {...base, filename, cell:parsed.cell, ...(Number.isInteger(file.version) ? {sourceVersion:file.version} : {})};
+  return {...base, filename, ...(date ? {text:parsed.text} : {cell:parsed.cell}),
+    ...(Number.isInteger(file.version) ? {sourceVersion:file.version} : {})};
 }
 
 async function run({turn, model, call, available, signal, completionAllowed}) {
@@ -64,7 +75,8 @@ async function run({turn, model, call, available, signal, completionAllowed}) {
   const textEdit = plan.profile === textPlan.profile;
   const edits = textEdit ? {text:plan.text} : plan.profile === batchProfile ? {cells:plan.cells} : {cell:plan.cell};
   const response = await sandbox.runPdfCell({source:buffer.toString('base64'), ...edits,
-    ...(plan.cellVerification === 2 ? {cellVerification:2} : {}), timeoutMs}, signal);
+    ...(plan.cellVerification === 2 ? {cellVerification:2} : {}),
+    ...(plan.textVerification === 2 ? {textVerification:2} : {}), timeoutMs}, signal);
   if (!response.ok) {
     const reason = /^PDF_CELL_[A-Z_]{1,42}$/.test(response.text) ? response.text : 'PDF_CELL_UNVERIFIED';
     const index = response.failedIndex;
@@ -81,13 +93,15 @@ async function run({turn, model, call, available, signal, completionAllowed}) {
   const output = Buffer.from(response.exports[0], 'base64');
   if (output.length > 8*1024**2 || output.toString('ascii',0,5) !== '%PDF-') throw fail('PDF_CELL_UNVERIFIED');
   const outputChecksum = sha(output);
-  if (plan.cellVerification === 2 && (report.sourceChecksum !== source.checksum ||
+  const verifiedArea = plan.cellVerification === 2 || plan.textVerification === 2;
+  if (verifiedArea && (report.sourceChecksum !== source.checksum ||
       report.outputChecksum !== outputChecksum || outputChecksum === source.checksum)) throw fail('PDF_CELL_UNVERIFIED');
   const coverage = textEdit ? {verifiedTexts:report.verifiedTexts, targetPages:report.targetPages, changedTexts:report.changedTexts} : plan.profile === batchProfile ? {verifiedCells:report.verifiedCells} : {
-    page:report.page, ...(plan.cellVerification === 2 ? {verifiedCells:report.verifiedCells, box:report.box} : {}),
+    page:report.page, ...(plan.cellVerification === 2 ? {verifiedCells:report.verifiedCells} : {}),
   };
   const evidence = {profile:plan.profile, key:key(plan), sourceChecksum:source.checksum, outputChecksum,
-    pages:report.pages, changedCells:report.changedCells, changedPages:report.changedPages, ...coverage};
+    pages:report.pages, changedCells:report.changedCells, changedPages:report.changedPages, ...coverage,
+    ...(verifiedArea ? {box:report.box} : {})};
   return {result:{ok:true,text:textEdit ? 'PDF text replacements verified' : 'PDF cell verified'}, prepared:[{name:plan.filename,mimetype:'application/pdf',buffer:output,
     documentEdit:{sourceFileId:plan.fileId,visualVerification:true,pdfCell:evidence}}],
     statePatch:{pdfCellEvidence:evidence}};
@@ -101,10 +115,11 @@ function matchesFile(turn, file) {
     covers(plan, evidence) && actual.key === key(plan) && evidence.key === actual.key &&
     actual.sourceChecksum === evidence.sourceChecksum && actual.outputChecksum === file.checksum &&
     actual.outputChecksum === evidence.outputChecksum && actual.pages === evidence.pages &&
-    (plan.cellVerification !== 2 || actual.box.every((coordinate, i) => coordinate === evidence.box[i])));
+    (!(plan.cellVerification === 2 || plan.textVerification === 2) || actual.box.every((coordinate, i) => coordinate === evidence.box[i])));
 }
 
 function failureText(turn, reason) {
+  if (turn.pdfCellPlan.textVerification === 2) return dateFeedback.problem(turn.pdfCellPlan, reason);
   if (turn.pdfCellPlan.cellVerification === 2) return feedback.problem(turn.pdfCellPlan, reason);
   const cell = turn.pdfCellPlan.cells?.[turn.computeState?.pdfFailedIndex];
   const textChange = turn.pdfCellPlan.text?.changes?.[turn.computeState?.pdfFailedIndex];
@@ -132,6 +147,15 @@ function failureText(turn, reason) {
     'PDF processing stopped before a verified copy could be delivered.';
 }
 
+function successText(plan, evidence) {
+  if (plan.textVerification === 2) return dateFeedback.success(plan, evidence);
+  if (plan.cellVerification === 2) return feedback.success(plan, evidence);
+  if (plan.profile === textPlan.profile)
+    return `Прикріплено виправлену копію PDF. Перевірено замін: ${evidence.changedTexts}. Порівняно сторінок: ${evidence.pages}.`;
+  const count = evidence.changedCells === 1 ? 'one table cell' : `${evidence.changedCells} table cells`;
+  return `Edited PDF attached. Verified ${count} and compared all ${evidence.pages} page(s).`;
+}
+
 function publication(turn) {
   if (!turn.pdfCellPlan) return null;
   const state = turn.computeState || {}, evidence = state.pdfCellEvidence;
@@ -140,13 +164,7 @@ function publication(turn) {
     evidence.key === key(turn.pdfCellPlan) && state.pending === false &&
     !turn.responseState?.pending && !state.lastActionFailed && !turn.cancelRequestedAt && turn.providerResult?.computation?.status !== 'partial';
   const reason = turn.providerResult?.computation?.reason || state.lastActionError || turn.pdfCellPlan.error || 'PDF_CELL_UNVERIFIED';
-  const count = evidence?.changedCells === 1 ? 'one table cell' : `${evidence?.changedCells} table cells`;
-  const success = evidence?.profile === textPlan.profile
-    ? `Прикріплено виправлену копію PDF. Перевірено замін: ${evidence.changedTexts}. Порівняно сторінок: ${evidence.pages}.`
-    : `Edited PDF attached. Verified ${count} and compared all ${evidence?.pages} page(s).`;
-  return {assistantText:verified
-    ? (turn.pdfCellPlan.cellVerification === 2 ? feedback.success(turn.pdfCellPlan, evidence) : success)
-    : failureText(turn, reason),
+  return {assistantText:verified ? successText(turn.pdfCellPlan, evidence) : failureText(turn, reason),
     computation:{kind:'document', status:verified?'completed':'partial', files:verified?[file]:[],
       runs:state.runs, executionMs:state.executionMs, ...(verified ? {} : {reason})}};
 }

@@ -12,3 +12,7 @@
 !test/pdfCell/text_source.pdf
 !pdf-cell-worker/test_number.py
 !test/pdfCell/number_rtl_source.pdf
+!pdf-cell-worker/scoped_date.py
+!pdf-cell-worker/test_date.py
+!test/pdfCell/date_section_source.pdf
+!test/pdfCell/date_section_rtl_source.pdf

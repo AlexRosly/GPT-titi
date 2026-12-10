@@ -1,0 +1,26 @@
+[
+  {
+    "lang": "uk",
+    "message": "У прикріпленому PDF на сторінці 2 у розділі «Умови оплати» заміни дату 13.11.2026 на 07.11.2026. Інші дати залиш без змін. Поверни копію під назвою QA_PDF_date_result.pdf."
+  },
+  {
+    "lang": "en",
+    "message": "In the attached PDF, on page 2 in the section “Умови оплати”, replace the date 13.11.2026 with 07.11.2026. Leave all other dates unchanged. Return the copy as QA_PDF_date_result.pdf."
+  },
+  {
+    "lang": "pl",
+    "message": "W załączonym PDF na stronie 2 w sekcji „Умови оплати” zmień datę 13.11.2026 na 07.11.2026. Pozostałe daty pozostaw bez zmian. Zwróć kopię pod nazwą QA_PDF_date_result.pdf."
+  },
+  {
+    "lang": "de",
+    "message": "Ersetze in der angehängten PDF auf Seite 2 im Abschnitt „Умови оплати“ das Datum 13.11.2026 durch 07.11.2026. Lass alle anderen Daten unverändert. Gib die Kopie als QA_PDF_date_result.pdf zurück."
+  },
+  {
+    "lang": "ar",
+    "message": "في ملف PDF المرفق، في الصفحة ٢ في القسم «Умови оплати»، استبدل التاريخ 13.11.2026 بالتاريخ 07.11.2026. اترك بقية التواريخ دون تغيير. أعد النسخة باسم QA_PDF_date_result.pdf."
+  },
+  {
+    "lang": "mixed",
+    "message": "У прикріпленому PDF на сторінці 2 у розділі «Умови оплати» заміни дату 13.11.2026 на 07.11.2026. Leave all other dates unchanged. Поверни копію під назвою QA_PDF_date_result.pdf."
+  }
+]

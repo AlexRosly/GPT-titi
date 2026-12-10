@@ -8,9 +8,14 @@ def process(request):
     source = base64.b64decode(request['source'], validate=True)
     if sum(key in request for key in ('cell', 'cells', 'text')) != 1:
         raise Rejected('PDF_CELL_SELECTOR')
+    if 'textVerification' in request and (type(request['textVerification']) is not int or
+            request['textVerification'] != 2 or 'text' not in request or 'cellVerification' in request):
+        raise Rejected('PDF_CELL_SELECTOR')
     if 'text' in request:
+        if 'cellVerification' in request:
+            raise Rejected('PDF_CELL_SELECTOR')
         from text_edit import edit_text
-        data, report = edit_text(source, request['text'])
+        data, report = edit_text(source, request['text'], strict_date='textVerification' in request)
     elif 'cells' in request:
         data, report = edit_batch(source, request['cells'])
     else:

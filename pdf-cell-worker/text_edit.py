@@ -271,7 +271,7 @@ def encode_font(font, used):
     return result
 
 
-def rewrite_line(line, changes, table, operations):
+def rewrite_line(line, changes, table, operations, date_rtl=None):
     chars = line.chars
     first = chars[0]
     run = first.run
@@ -281,7 +281,17 @@ def rewrite_line(line, changes, table, operations):
     check(first.matrix[0] > 0 and first.matrix[3] > 0 and first.matrix[1:3] == (0,0) and
           run.mode == 0 and not run.font.is_vertical() and run.size > 0 and run.scaling > 0, 'STYLE')
     check(all(r in table and set(r.chars).issubset(chars) for r in runs) and first is run.chars[0], 'STYLE')
-    check(not run.content or isinstance(run.content[0], bytes), 'STYLE')
+    original_lead = original_tail = 0
+    if date_rtl is None:
+        check(not run.content or isinstance(run.content[0], bytes), 'STYLE')
+    else:
+        # A previously right-aligned replacement may already carry a leading
+        # TJ displacement; keep that origin when editing the saved copy again.
+        strings = [i for i, value in enumerate(run.content) if isinstance(value, bytes) and value]
+        check(strings, 'STYLE')
+        original_lead = sum(n for n in run.content[:strings[0]] if isinstance(n, (int, float)))
+        if len(runs) == 1:
+            original_tail = sum(n for n in run.content[strings[-1]+1:] if isinstance(n, (int, float)))
     scale = first.matrix[0] * run.size * run.scaling
     font = run.font
     encoding = encode_font(font, chars)
@@ -301,8 +311,10 @@ def rewrite_line(line, changes, table, operations):
             width = chars[i+1].x0 - c.x0 if i+1 < len(chars) else advance(c.cid)
             segments.append((c.get_text(),width))
     cursor = 0
+    leading = trailing = 0
     for start,end,new in sorted(changes):
         original(cursor,start)
+        first_segment = len(segments)
         for s in new:
             check(s in encoding, 'GLYPH')
             cid = encoding[s][0]
@@ -310,9 +322,29 @@ def rewrite_line(line, changes, table, operations):
             if cid == 32 and not font.is_multibyte():
                 width += first.matrix[0]*run.scaling*run.wordspace
             segments.append((s, width))
+        if date_rtl is not None:
+            # Preserve the date's anchor and keep the following text in its
+            # original position, including the PDF cursor after the last glyph.
+            replacement_width = sum(w for _, w in segments[first_segment:])
+            ink_width = replacement_width - segments[-1][1] + font.char_width(encoding[new[-1]][0])*scale
+            shift = chars[end-1].x1 - chars[start].x0 - ink_width if date_rtl else 0
+            old_advance = (chars[end].x0 if end < len(chars) else chars[-1].x0 + advance(chars[-1].cid)) - chars[start].x0
+            restore = old_advance - replacement_width - shift
+            if first_segment:
+                prev, width = segments[first_segment-1]
+                segments[first_segment-1] = (prev, width+shift)
+            else:
+                leading = shift
+            last, width = segments[-1]
+            segments[-1] = (last, width+restore)
+            if end == len(chars):
+                trailing = advance(encoding[last][0])-width-restore
         cursor = end
     original(cursor,len(chars))
     output = ArrayObject()
+    leading_kern = original_lead-leading*1000/scale
+    if abs(leading_kern) > .001:
+        output.append(FloatObject(round(leading_kern,5)))
     for i,(s,width) in enumerate(segments):
         check(s in encoding, 'GLYPH')
         cid, code = encoding[s]
@@ -320,18 +352,33 @@ def rewrite_line(line, changes, table, operations):
         kern = (advance(cid)-width)*1000/scale
         if i < len(segments)-1 and abs(kern) > .001:
             output.append(FloatObject(round(kern,5)))
+    trailing_kern = original_tail+trailing*1000/scale
+    if abs(trailing_kern) > .001:
+        output.append(FloatObject(round(trailing_kern,5)))
     # Other drawing instructions and text states remain in place.
     for r in runs:
         operations[table[r]] = ([output if r is run else ArrayObject()], b'TJ')
     return ''.join(s for s,_ in segments)
 
 
-def verify(source, result, expected, before, changes):
+def verify(source, result, expected, before, changes, date_rtl=None):
     after, _ = inspect(result, open_source(result))
+    if date_rtl is not None:
+        # Preserving the suffix of a shortened inline date can leave a wider
+        # gap. Partition may split that baseline in two; both pieces are still
+        # checked glyph by glyph. Admission required this entire baseline to
+        # belong to just one original line.
+        target, = changes
+        pieces = [l for l in after if l.page == target.page and abs(l.y-target.y) < .01]
+        check(pieces, 'VERIFY')
+        if len(pieces) > 1:
+            merged = Line(target.page, [c for piece in pieces for c in piece.chars])
+            after = [merged if l is pieces[0] else l for l in after if l is pieces[0] or l not in pieces]
     check(len(before) == len(after), 'FIT')
     areas = defaultdict(list)
     for a,b in zip(before, after):
-        check(a.page == b.page and abs(a.x-b.x)<.015 and abs(a.y-b.y)<.015, 'FIT')
+        moving_start = date_rtl and a in expected and changes[a][0][0] == 0
+        check(a.page == b.page and (moving_start or abs(a.x-b.x)<.015) and abs(a.y-b.y)<.015, 'FIT')
         if a not in expected:
             check(a.text == b.text and [(c.bbox, style(c)) for c in a.chars] ==
                   [(c.bbox, style(c)) for c in b.chars], 'VERIFY')
@@ -341,7 +388,26 @@ def verify(source, result, expected, before, changes):
         start = min(edit[0] for edit in changes[a])
         check(all(left.get_text() == right.get_text() and abs(left.x0-right.x0) < .01
                   for left,right in zip(a.chars[:start], b.chars[:start])), 'VERIFY')
-        areas[a.page].append((a, b, a.chars[start].x0, min(c.y0 for c in glyphs), max(c.y1 for c in glyphs)))
+        if date_rtl is not None:
+            _, end, replacement = changes[a][0]
+            new_end = start+len(replacement)
+            protected_old = a.chars[:start] + a.chars[end:]
+            protected_new = b.chars[:start] + b.chars[new_end:]
+            check(len(protected_old) == len(protected_new) and
+                  all(x.get_text() == y.get_text() and style(x) == style(y) and
+                      max(abs(m-n) for m,n in zip(x.bbox, y.bbox)) < .01
+                      for x,y in zip(protected_old, protected_new)), 'VERIFY')
+            a, b = Line(a.page, a.chars[start:end]), Line(b.page, b.chars[start:new_end])
+            check(abs((a.right-b.right) if date_rtl else (a.x-b.x)) < .015, 'FIT')
+            if start:
+                check(b.x >= protected_old[start-1].x1-.01, 'FIT')
+            if len(protected_old) > start:
+                check(b.right <= protected_old[start].x0+.01, 'FIT')
+            glyphs, start = a.chars + b.chars, 0
+        start_x = min(a.x, b.x) if date_rtl is not None else a.chars[start].x0
+        areas[a.page].append((a, b, start_x,
+                              min(c.y0 for c in glyphs), max(c.y1 for c in glyphs)))
+    date_box = None
     with pdfium.PdfDocument(source) as old, pdfium.PdfDocument(result) as new:
         check(len(old) == len(new), 'VERIFY')
         for index in range(len(old)):
@@ -357,26 +423,45 @@ def verify(source, result, expected, before, changes):
                     with closing(q.get_textpage()) as txt:
                         value = txt.get_text_bounded(b.x-.5, b.y-.6, b.right+.5, b.y+2)
                     check(' '.join(value.split()) == ' '.join(b.text.split()), 'VERIFY')
+                    if date_rtl is not None:
+                        check(min(a.x,b.x) >= 1 and 0 < y0 <= y1 < height, 'FIT')
+                        with closing(p.get_textpage()) as txt:
+                            old_text = txt.get_text_bounded(a.x-.5, a.y-.6, a.right+.5, a.y+2)
+                        check(old_text.strip() == a.text, 'VERIFY')
+                        date_box = [min(a.x,b.x), height-y1, max(a.right,b.right), height-y0]
                     box = (max(0,math.floor(start_x*2)-2),max(0,math.floor((height-y1)*2)-3),
                            min(left.width,math.ceil(max(a.right,b.right)*2)+2),
                            min(left.height,math.ceil((height-y0)*2)+3))
+                    if date_rtl is not None:
+                        box = (math.floor(date_box[0]*2), math.floor(date_box[1]*2),
+                               math.ceil(date_box[2]*2), math.ceil(date_box[3]*2))
+                        if a.x-b.x > 2:
+                            ext = left.crop((box[0], box[1], math.floor(a.x*2)-2, box[3]))
+                            check(all(lo==hi for lo,hi in ext.getextrema()), 'FIT')
                     if b.right > a.right+2:
                         ext = left.crop((math.ceil(a.right*2)+2,box[1],box[2],box[3]))
                         check(all(lo==hi for lo,hi in ext.getextrema()), 'FIT')
                     check(diff.crop(box).getbbox(), 'VERIFY')
                     diff.paste((0,0,0),box)
                 check(not diff.getbbox(), 'VERIFY')
+        if date_rtl is not None:
+            return len(old), len(areas), date_box
         return len(old),len(areas)
 
 
-def edit_text(source, plan):
+def edit_text(source, plan, *, strict_date=False):
     validate(plan)
     reader = open_source(source)
     if plan['scope']['page']:
         check(plan['scope']['page'] <= len(reader.pages), 'SCOPE')
     lines, tables = inspect(source, reader)
     check(any(l.text.strip() for l in lines), 'LAYER')
-    changes, receipts, target_pages = edits_by_line(lines, plan)
+    date_rtl = None
+    if strict_date:
+        from scoped_date import date_target
+        changes, receipts, target_pages, date_rtl = date_target(lines, plan)
+    else:
+        changes, receipts, target_pages = edits_by_line(lines, plan)
     writer = PdfWriter(reader, full=True)
     expected = {}
     for index in sorted({line.page for line in changes}):
@@ -385,10 +470,14 @@ def edit_text(source, plan):
         ops = stream.operations
         for line, edits in changes.items():
             if line.page == index:
-                expected[line] = rewrite_line(line, edits, tables[index], ops)
+                expected[line] = rewrite_line(line, edits, tables[index], ops, date_rtl)
         stream.operations = ops
         page.replace_contents(stream)
     result = write_pdf(writer)
-    pages, changed_pages = verify(source, result, expected, lines, changes)
-    return result, {'pages':pages, 'changedPages':changed_pages, 'changedTexts':len(receipts),
-                    'targetPages':target_pages, 'verifiedTexts':receipts}
+    pages, changed_pages, *geometry = verify(source, result, expected, lines, changes, date_rtl)
+    report = {'pages':pages, 'changedPages':changed_pages, 'changedTexts':len(receipts),
+              'targetPages':target_pages, 'verifiedTexts':receipts}
+    if strict_date:
+        report.update(box=geometry[0], sourceChecksum=hashlib.sha256(source).hexdigest(),
+                      outputChecksum=hashlib.sha256(result).hexdigest())
+    return result, report

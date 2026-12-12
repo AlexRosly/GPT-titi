@@ -7,13 +7,16 @@ const option = name => process.argv.find(value => value.startsWith(`--${name}=`)
 require('dotenv').config({ path: option('env-file') || '.env' });
 
 async function main() {
+  const modelId = option('model');
+  const selected = modelId ? additions.filter(model => model.modelId === modelId) : additions;
+  if (!selected.length) throw Error('Unknown --model ID in the GPTiti Responses catalog.');
   const variable = option('key-env');
   if (!variable || !/^[A-Z][A-Z0-9_]*$/.test(variable) || !process.env[variable]) throw Error('Specify --key-env=NAME containing the intended Development or Production key.');
   const label = option('label');
   if (!['development', 'production', 'configured'].includes(label)) throw Error('Specify --label=development, --label=production or --label=configured for an unclassified local key.');
   const client = new OpenAI({ apiKey: process.env[variable], maxRetries: 0, timeout: 120000 });
   const results = [];
-  for (const model of additions) {
+  for (const model of selected) {
     const row = { modelId: model.modelId, label, live: process.argv.includes('--live'), available: false };
     try {
       await client.models.retrieve(model.modelId);

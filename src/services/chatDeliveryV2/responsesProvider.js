@@ -1,20 +1,24 @@
 // Provider boundary only. App tools, reservations, history selection and V2 stay local.
 const EFFORTS = ['none', 'low', 'medium', 'high', 'xhigh', 'max'];
+const { model: gpt63 } = require('../../config/modelCatalog20261212');
 const failure = (code, message) => Object.assign(new Error(message || code), {
   protocolError: { code, message: message || code, retryable: false },
 });
 
 function configuration(model = {}) {
-  const apiMode = model.apiMode || 'chat_completions';
+  // GPTiti runs this model at low effort, including old DB values and saved turns.
+  const fixed = model.modelId === gpt63.modelId ? gpt63 : null;
+  const apiMode = fixed?.apiMode || model.apiMode || 'chat_completions';
+  const reasoningEffort = fixed?.reasoningEffort ?? model.reasoningEffort;
   if (!['chat_completions', 'responses'].includes(apiMode)) throw failure('MODEL_NOT_AVAILABLE', 'Unsupported model API mode.');
-  if (apiMode === 'responses' && !EFFORTS.includes(model.reasoningEffort)) {
+  if (apiMode === 'responses' && !EFFORTS.includes(reasoningEffort)) {
     throw failure('MODEL_NOT_AVAILABLE', 'Responses model reasoning effort must be configured.');
   }
   const supported = require('../../config/modelCatalog202611').allowedEfforts[model.modelId];
-  if (apiMode === 'responses' && supported && !supported.includes(model.reasoningEffort)) {
+  if (apiMode === 'responses' && supported && !supported.includes(reasoningEffort)) {
     throw failure('MODEL_NOT_AVAILABLE', 'Reasoning effort is not supported by this model.');
   }
-  return { apiMode, ...(apiMode === 'responses' ? { reasoningEffort: model.reasoningEffort } : {}) };
+  return { apiMode, ...(apiMode === 'responses' ? { reasoningEffort } : {}) };
 }
 
 function content(value) {

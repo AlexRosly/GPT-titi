@@ -115,10 +115,42 @@ test('abort signal prevents or interrupts provider execution', async () => {
 
 test('missing effort and unsupported built-in tools fail before making a provider request', () => {
   assert.throws(() => configuration({ apiMode: 'responses' }));
-  for (const model of additions.slice(2)) assert.throws(() => configuration({ ...model, reasoningEffort: 'none' }));
+  for (const model of additions.slice(2).filter(model => model.modelId !== 'gpt-6.3-astra')) {
+    assert.throws(() => configuration({ ...model, reasoningEffort: 'none' }));
+  }
   assert.deepEqual(configuration({}), { apiMode: 'chat_completions' });
   const session = new ResponsesSession({}, additions[0]);
   assert.throws(() => session.prepare({ model: additions[0].modelId, messages: input, tools: [{ type: 'web_search' }] }));
+});
+
+test('GPT-6.3 always selects Responses low despite absent or stale saved provider settings', () => {
+  for (const reasoningEffort of [undefined, 'none', 'medium', 'high', 'max']) {
+    assert.deepEqual(configuration({ modelId: 'gpt-6.3-astra', apiMode: 'chat_completions', reasoningEffort }),
+      { apiMode: 'responses', reasoningEffort: 'low' });
+  }
+  assert.deepEqual(configuration({ modelId: 'gpt-6.2-astra', apiMode: 'responses', reasoningEffort: 'high' }),
+    { apiMode: 'responses', reasoningEffort: 'high' });
+});
+
+test('GPT-6.3 tool continuation and browser facade send the exact model and low effort on every call', async () => {
+  const requests = [];
+  const output = [{ type: 'reasoning', id: 'rs_63', encrypted_content: 'encrypted' }, call('tool_63')];
+  const session = new ResponsesSession({ responses: { async *create(request) {
+    requests.push(request);
+    yield { type: 'response.completed', response: requests.length === 1
+      ? done('resp_63_1', output) : done('resp_63_2', [message('Done')]) };
+  } } }, { modelId: 'gpt-6.3-astra', apiMode: 'chat_completions', reasoningEffort: 'high' });
+  const facade = session.asChatClient();
+  await facade.chat.completions.create({ model: 'gpt-6.3-astra', messages: input, tools: [tool] });
+  session.rememberToolResult('tool_63', { ok: true });
+  await facade.chat.completions.create({ model: 'gpt-6.3-astra', messages: [...input, { role: 'user', content: 'Continue' }] });
+  assert.equal(requests.length, 2);
+  for (const request of requests) {
+    assert.equal(request.model, 'gpt-6.3-astra');
+    assert.deepEqual(request.reasoning, { effort: 'low' });
+  }
+  assert.deepEqual(requests[1].input.slice(1, 3), output);
+  assert.equal(requests[1].input[3].call_id, 'tool_63');
 });
 
 module.exports = { done, message, call };

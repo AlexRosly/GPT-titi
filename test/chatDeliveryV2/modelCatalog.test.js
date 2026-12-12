@@ -75,7 +75,8 @@ const activation = require('../../src/config/gpt6Activation');
 test('GPT-6 activation enables only the six requested models and supplies missing prices', () => {
   const operations = activation.plan(catalog.retained.map(modelId => ({ modelId, enabled: false })));
   assert.equal(operations.length, 6);
-  assert.deepEqual(operations.map(op => op.updateOne.filter.modelId), catalog.responsesModels.map(model => model.modelId));
+  assert.deepEqual(operations.map(op => op.updateOne.filter.modelId), activation.models.map(model => model.modelId));
+  assert.equal(operations.some(op => op.updateOne.filter.modelId === 'gpt-6.3-astra'), false);
   for (const op of operations) {
     assert.equal(op.updateOne.update.$set.enabled, true);
     assert.equal(op.updateOne.update.$set.apiMode, 'responses');
@@ -95,4 +96,42 @@ test('GPT-6 activation preserves configured prices/effort and rejects invalid se
   assert.throws(() => activation.plan([configured, { ...configured }]), /Duplicate/);
   assert.throws(() => activation.plan([{ ...configured, inputPerM: NaN }]), /Invalid/);
   assert.throws(() => activation.plan([{ ...configured, reasoningEffort: 'none' }]), /Unsupported/);
+});
+
+const gpt63 = require('../../src/config/modelCatalog20261212');
+test('GPT-6.3 activation targets only Astra, uses low effort and supplies initial billing prices', () => {
+  const active = catalog.responsesModels.filter(model => model.modelId !== gpt63.model.modelId)
+    .map(model => ({ ...model, enabled: true, inputPerM: 1, outputPerM: 2 }));
+  const original = structuredClone(active);
+  const [operation] = gpt63.plan(active);
+  assert.deepEqual(operation.updateOne.filter, { modelId: 'gpt-6.3-astra' });
+  assert.deepEqual(operation.updateOne.update.$set, {
+    enabled: true, apiMode: 'responses', reasoningEffort: 'low', inputPerM: 8, outputPerM: 40,
+  });
+  const inserted = { ...operation.updateOne.update.$setOnInsert, ...operation.updateOne.update.$set };
+  assert.equal(new ChatModels(inserted).default, false);
+  assert.deepEqual(gpt63.plan([inserted]), []);
+  assert.deepEqual(active, original);
+  assert.ok(catalog.chatModelIds.includes('gpt-6.3-astra'));
+});
+
+test('GPT-6.3 repeat activation preserves prices and flags while correcting its provider settings', () => {
+  const existing = { modelId: 'gpt-6.3-astra', enabled: false, default: true,
+    apiMode: 'chat_completions', reasoningEffort: 'high', inputPerM: 16, outputPerM: 60,
+    browserVisionEnabled: true, computationEnabled: false };
+  const original = structuredClone(existing);
+  const values = gpt63.plan([existing])[0].updateOne.update.$set;
+  assert.deepEqual(values, { enabled: true, apiMode: 'responses', reasoningEffort: 'low' });
+  assert.deepEqual(gpt63.plan([{ ...existing, ...values }]), []);
+  assert.deepEqual(existing, original);
+});
+
+test('GPT-6.3 activation rejects duplicate targets and invalid billing prices', () => {
+  const existing = { modelId: 'gpt-6.3-astra' };
+  assert.throws(() => gpt63.plan([existing, { ...existing }]), /Duplicate/);
+  for (const field of ['inputPerM', 'outputPerM']) {
+    for (const value of [-1, NaN, Infinity, '8']) {
+      assert.throws(() => gpt63.plan([{ ...existing, [field]: value }]), /Invalid/);
+    }
+  }
 });

@@ -49,6 +49,7 @@ function fixture(t, selected = additions[0]) {
   t.mock.method(Responses.prototype, 'create', async function* (request) {
     providerCalls++;
     assert.equal(request.model, selected.modelId);
+    assert.deepEqual(request.reasoning, { effort: selected.modelId === 'gpt-6.3-astra' ? 'low' : selected.reasoningEffort });
     assert.match(JSON.stringify(request.input), /Prepared OCR input/);
     yield { type: 'response.created', response: { id: 'resp_test' } };
     yield { type: 'response.output_text.delta', delta: 'Вітаю!' };
@@ -80,6 +81,14 @@ for (const selected of additions) test(`${selected.modelId}: V2 identity/seq, ac
   assert.equal(restored.status, 'completed');
   assert.equal(restored.assistantMessage.content, 'Вітаю!');
   await f.worker.recoverExpired();
+  assert.deepEqual(f.counts(), { providerCalls: 1, charges: 1, releases: 1 });
+});
+
+test('GPT-6.3 worker normalizes a saved Chat Completions/high configuration to Responses/low', async t => {
+  const f = fixture(t, { modelId: 'gpt-6.3-astra', apiMode: 'chat_completions', reasoningEffort: 'high' });
+  f.doc.providerConfig = { apiMode: 'chat_completions', reasoningEffort: 'max' };
+  await f.worker.processTurn({ turn: f.doc, leaseToken: 'lease' });
+  assert.equal(f.doc.status, 'completed');
   assert.deepEqual(f.counts(), { providerCalls: 1, charges: 1, releases: 1 });
 });
 

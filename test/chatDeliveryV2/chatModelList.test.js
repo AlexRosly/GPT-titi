@@ -30,12 +30,12 @@ test('chat picker excludes enabled legacy variants, Realtime and tool cards', as
   assert.equal(models.every(m => m.label === m.modelId), true);
 });
 
-test('all six GPT-6 drafts are visible with their actual disabled status', async t => {
+test('all GPT-6 drafts are visible with their actual disabled status', async t => {
   const records = [...retained.map(modelId => ({ modelId, enabled: true })),
     ...additions.map(model => ({ ...model, enabled: false }))];
   const models = await request(t, records);
   assert.deepEqual(models.map(m => m.modelId), [...retained, ...additions.map(m => m.modelId)]);
-  assert.equal(models.filter(m => m.enabled === false).length, 6);
+  assert.equal(models.filter(m => m.enabled === false).length, additions.length);
 });
 
 test('disabled retained models remain hidden while GPT-6 drafts are visible', async t => {

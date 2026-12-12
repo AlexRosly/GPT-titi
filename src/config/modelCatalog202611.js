@@ -6,7 +6,8 @@ const additions = [
   { modelId: 'gpt-6-astra', label: 'GPT-6 Astra', apiMode: 'responses', reasoningEffort: 'medium' },
 ];
 const retained = ['gpt-5.4-mini', 'gpt-5.4', 'gpt-5.5'];
-const responsesModels = [...additions, ...require('./modelCatalog20261122').additions];
+const responsesModels = [...additions, ...require('./modelCatalog20261122').additions,
+  require('./modelCatalog20261212').model];
 const chatModelIds = [...retained, ...responsesModels.map(model => model.modelId)];
 const allowedEfforts = Object.fromEntries(responsesModels.map(model => [model.modelId,
   ['low', 'medium', 'high', 'xhigh', 'max', ...(['gpt-6-luna', 'gpt-6.1-terra'].includes(model.modelId) ? ['none'] : [])]]));
